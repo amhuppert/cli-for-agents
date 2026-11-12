@@ -459,10 +459,10 @@ for (const shape of ['scalar', 'optional', 'variadic']) test(`${shape} positiona
   }
 });
 
-for (const output of ['artifact-eligible', 'binary']) test(`${output} output help describes a destination in the shared input model`, async () => {
+for (const output of ['artifact-eligible', 'binary', 'command artifact-eligible']) test(`${output} output help describes a destination in the shared input model`, async () => {
   const { options } = fixture();
   const command = options.family.defineCommand({ path: 'export', summary: 'Export', description: 'Export data', requires: 'none', effects: 'read', args: [], flags: {},
-    ...(output === 'binary' ? { output: 'binary' } : { levels: { full: { output } } }) }, { examples: [{ why: 'Supply the declared inputs' }], handler: async () => { throw Error('offline'); } });
+    ...(output === 'binary' ? { output: 'binary' } : output === 'command artifact-eligible' ? { output: 'artifact-eligible' } : { levels: { full: { output } } }) }, { examples: [{ why: 'Supply the declared inputs' }], handler: async () => { throw Error('offline'); } });
   const cli = createCli({ ...options, commands: [...options.commands, command] });
   const node = JSON.parse((await offline(cli, 'export', { route: { json: true } })).stdout);
   const out = node.flags.find(flag => flag.name === 'out');
@@ -473,7 +473,7 @@ for (const output of ['artifact-eligible', 'binary']) test(`${output} output hel
   assert.match(line, /output destination/);
   assert.doesNotMatch(line, /stdin|max 0 bytes/);
   assert.ok(commandReference(cli).includes(text));
-  const parsed = resolve(cliRegistry(cli), ['export', ...(output === 'binary' ? [] : ['--full']), '--out', 'export.dat']);
+  const parsed = resolve(cliRegistry(cli), ['export', ...(output === 'artifact-eligible' ? ['--full'] : []), '--out', 'export.dat']);
   assert.equal(parsed.kind, 'leaf');
   assert.equal(parsed.invocation.input.out, 'export.dat');
   assert.deepEqual(parsed.invocation.input.sources, []);

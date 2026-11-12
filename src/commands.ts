@@ -30,7 +30,10 @@ export type DisclosureLevel = {
   readonly selectors?: NonEmpty<string>;
   readonly output: "bounded" | "artifact-eligible";
 };
-export type CommandSpec = Metadata & InputSpec & { readonly requires: string; readonly output?: "binary" } & (
+export type CommandSpec = Metadata & InputSpec & { readonly requires: string;
+  /** `binary`: the handler may return exported bytes. `artifact-eligible`: the command's
+   * own result can be large, so `--out` is accepted without a level. Both add `--out`. */
+  readonly output?: "binary" | "artifact-eligible" } & (
   | { readonly effects: "read";
       /** Queries lead with their digest; checks/jobs opt into a final outcome. */
       readonly presentation?: "query" | "outcome";
@@ -47,10 +50,10 @@ type PayloadInput<S extends CommandSpec> = S extends { readonly payload: Payload
       | { readonly file?: never; readonly flags: { readonly [K in PayloadTextFlag<S>]?: never } & { readonly [K in `${PayloadTextFlag<S>}-file`]: string } }
   : { readonly file?: never };
 /** Dispatch owns these selectors; a level's runner need not parse its own selector flag. */
-type LevelInput<S extends CommandSpec> = ({ readonly level?: never } & (S extends { readonly output: "binary" } ? { readonly out?: string } : { readonly out?: never })) | (
+type LevelInput<S extends CommandSpec> = ({ readonly level?: never } & (S extends { readonly output: "binary" | "artifact-eligible" } ? { readonly out?: string } : { readonly out?: never })) | (
   S extends { readonly levels: infer L extends Readonly<Record<string, DisclosureLevel>> }
-    ? { [K in keyof L]: { readonly level: K } & (L[K]["output"] extends "artifact-eligible"
-        ? { readonly out?: string } : { readonly out?: never }) }[keyof L]
+    ? { [K in keyof L]: { readonly level: K } & (S extends { readonly output: "binary" | "artifact-eligible" } ? { readonly out?: string }
+        : L[K]["output"] extends "artifact-eligible" ? { readonly out?: string } : { readonly out?: never }) }[keyof L]
     : never
 );
 export type CommandExample<S extends CommandSpec, G extends Readonly<Record<string, Flag>> = {}> = ExampleInputs<S & { readonly flags: G }> & PayloadInput<S> & LevelInput<S> & { readonly why: string };

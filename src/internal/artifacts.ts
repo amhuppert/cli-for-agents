@@ -200,12 +200,21 @@ export async function deliver(response: AssembledResponse, options: {
       const policy = await resolveArtifactPolicy(options.artifacts.policy, options.host, options.signal);
       if (response.binary) manifest = await deliverBinary(response.binary, policy, options.host, options.signal, options.out);
       else {
-        const dataOnly = options.out !== undefined && options.format === "json" && response.envelope.payload?.kind === "inline";
-        const content = dataOnly && response.envelope.payload?.kind === "inline" ? response.envelope.payload.data : response.envelope;
-        manifest = await writeArtifact({ bytes: new TextEncoder().encode(JSON.stringify(content) + "\n"),
-          format: "json", mediaType: "application/json", basename: "response.json",
+        // The artifact keeps the representation the caller asked to read. A chosen
+        // destination holds the command's own result (JSON data, or its text rendering);
+        // a spill holds the complete response. A failed response stays JSON in both
+        // formats, so its structured diagnostics can be inspected without a rerun.
+        const payload = response.envelope.payload;
+        const asText = options.format === "text" && response.envelope.ok;
+        const dataOnly = options.out !== undefined && payload?.kind === "inline" && (asText || options.format === "json");
+        const content = asText ? dataOnly ? `${response.primaryText}\n` : inline.stdout
+          : `${JSON.stringify(dataOnly && payload?.kind === "inline" ? payload.data : response.envelope)}\n`;
+        manifest = await writeArtifact({ bytes: new TextEncoder().encode(content),
+          ...(asText ? { format: "text", mediaType: "text/plain; charset=utf-8", basename: "response.txt" }
+            : { format: "json", mediaType: "application/json", basename: "response.json" }),
           ...(options.out !== undefined ? { out: options.out } : {}),
-          reason: options.out !== undefined ? "explicit_out" : inlineBytes > budget ? "stdout_budget_exceeded" : "diagnostics_exceeded", contains: dataOnly ? "data" : "response" },
+          reason: options.out !== undefined ? "explicit_out" : inlineBytes > budget ? "stdout_budget_exceeded" : "diagnostics_exceeded",
+          contains: dataOnly ? "data" : "response" },
         policy, options.host, options.signal);
       }
     } catch (error) {
@@ -238,8 +247,9 @@ export async function deliver(response: AssembledResponse, options: {
 function projectCompact(response: AssembledResponse, envelope: AnyEnvelope, manifest: ArtifactManifest | undefined,
   format: "text" | "json", budget: Bytes): ReturnType<typeof renderResponse> {
   const spill = envelope.payload?.kind === "artifact" ? envelope.payload.spill : undefined;
-  // inlineBytes measures the requested format's rendering; the artifact is compact JSON, so their sizes differ.
-  const notice = spill ? `notice: inline ${spill.format === "json" ? "JSON" : "text"} output of ${spill.inlineBytes} bytes exceeds the ${spill.maxBytes}-byte budget; full response saved as JSON in the artifact.\n`
+  // inlineBytes measures the requested format's rendering. A JSON artifact is compact
+  // JSON, so its size differs; a successful text spill saves exactly the attempted text.
+  const notice = spill ? `notice: inline ${spill.format === "json" ? "JSON" : "text"} output of ${spill.inlineBytes} bytes exceeds the ${spill.maxBytes}-byte budget; full response saved as ${manifest?.format === "text" ? "text" : "JSON"} in the artifact.\n`
     : manifest?.reason === "diagnostics_exceeded" ? "notice: diagnostic detail exceeds the inline limit; full response in artifact.\n" : "";
   const compact = { ...response, envelope, primaryText: manifest ? `${notice}artifact: ${JSON.stringify(manifest)}` : "" };
   let output = renderResponse(compact, format);

@@ -323,6 +323,28 @@ test("automatic spills contain the entire response; explicit JSON out contains o
     assert.equal(wire.instruction, "Stop.");
   }
 });
+test("explicit text out contains only the command's text rendering", async t => {
+  const { directory, host } = await fixture(t);
+  const artifacts = captureArtifactPolicy({ directory, forbiddenRoots: [] });
+  // Small enough to print: an explicit destination still receives the rendering.
+  const assembled = await response({ data: { title: "Notes" }, text: "# Notes\n\nA line." });
+  const result = await deliver(assembled, options("text", { host, artifacts, out: "notes.md" }));
+  assert.equal(result.exitCode, 0);
+  const manifest = JSON.parse(result.stdout.split("\n").find(line => line.startsWith("artifact: ")).slice(10));
+  assert.equal(manifest.path, path.join(directory, "notes.md"));
+  assert.equal(await readFile(manifest.path, "utf8"), "# Notes\n\nA line.\n");
+  assert.deepEqual([manifest.format, manifest.mediaType, manifest.contains, manifest.reason], ["text", "text/plain; charset=utf-8", "data", "explicit_out"]);
+  assert.doesNotMatch(result.stdout, /notice:|# Notes/);
+});
+test("a failed text response still saves the complete JSON response", async t => {
+  const { directory, host } = await fixture(t);
+  const artifacts = captureArtifactPolicy({ directory, forbiddenRoots: [] });
+  const assembled = await response({ data: { rows: "x".repeat(30000) }, error: errors.error("OFFLINE", { message: "Disconnected" }) });
+  const result = await deliver(assembled, options("text", { host, artifacts }));
+  const manifest = JSON.parse(result.stderr.split("\n").find(line => line.startsWith("artifact: ")).slice(10));
+  assert.deepEqual([manifest.format, manifest.contains], ["json", "response"]);
+  assert.deepEqual(JSON.parse(await readFile(manifest.path, "utf8")), assembled.envelope);
+});
 test("writer snapshots bytes before awaiting host operations and refuses malformed hashes", async () => {
   const host = createTestHost({ files: { "/artifacts/seed": "keep" } });
   const policy = await resolveArtifactPolicy({ directory: "/artifacts", forbiddenRoots: [] }, host, signal);
@@ -536,7 +558,7 @@ for (const format of ["json", "text"]) {
 // Successful automatic spill is delivery metadata, not a diagnostic issue.
 const spillHost = () => createTestHost({ directories: ["/artifacts"] });
 const spillArtifacts = () => captureArtifactPolicy({ directory: "/artifacts", forbiddenRoots: [] });
-const notice = spill => `notice: inline ${spill.format === "json" ? "JSON" : "text"} output of ${spill.inlineBytes} bytes exceeds the ${spill.maxBytes}-byte budget; full response saved as JSON in the artifact.`;
+const notice = spill => `notice: inline ${spill.format === "json" ? "JSON" : "text"} output of ${spill.inlineBytes} bytes exceeds the ${spill.maxBytes}-byte budget; full response saved as ${spill.format === "json" ? "JSON" : "text"} in the artifact.`;
 for (const format of ["json", "text"]) test(`${format} automatic spill records the attempted inline size and keeps success issue-free`, async () => {
   const host = spillHost();
   const assembled = await response({ data: { rows: "😀\u2028".repeat(3000) }, text: "é😀".repeat(3000) });
@@ -546,7 +568,14 @@ for (const format of ["json", "text"]) test(`${format} automatic spill records t
   assert.equal(result.exitCode, 0);
   assert.ok(Buffer.byteLength(result.stdout) + Buffer.byteLength(result.stderr) <= 8192);
   const manifest = JSON.parse(result.stdout.split("\n").find(line => line.startsWith("artifact: "))?.slice(10) ?? JSON.stringify(JSON.parse(result.stdout).payload.artifact));
-  assert.deepEqual(JSON.parse(new TextDecoder().decode(host.filesSnapshot()[manifest.path])), assembled.envelope, "artifact retains the complete original response");
+  const saved = new TextDecoder().decode(host.filesSnapshot()[manifest.path]);
+  if (format === "json") assert.deepEqual(JSON.parse(saved), assembled.envelope, "artifact retains the complete original response");
+  else {
+    // A caller reading text gets a file it can read as text: the complete output it would have been printed.
+    assert.equal(saved, attempted.stdout, "artifact holds the complete text output");
+    assert.deepEqual([manifest.format, manifest.mediaType, manifest.contains], ["text", "text/plain; charset=utf-8", "response"]);
+    assert.match(manifest.path, /-response\.txt$/);
+  }
   const spill = { format, inlineBytes, maxBytes: 8192 };
   if (format === "json") {
     const wire = decodeEnvelope(JSON.parse(result.stdout));
@@ -557,7 +586,7 @@ for (const format of ["json", "text"]) test(`${format} automatic spill records t
     const lines = result.stdout.split("\n");
     assert.equal(lines[lines.indexOf(notice(spill)) + 1], `artifact: ${JSON.stringify(manifest)}`);
     assert.doesNotMatch(result.stdout, /issue: KERNEL_OUTPUT/);
-    assert.notEqual(inlineBytes, manifest.bytes, "text attempts are measured separately from the JSON artifact");
+    assert.equal(inlineBytes, manifest.bytes, "a successful text spill saves exactly the attempted text");
   }
 });
 test("legitimate issues survive a spill while they fit and are otherwise disclosed as omitted", async () => {
@@ -619,6 +648,6 @@ for (const format of ["json", "text"]) test(`${format} minimum-budget spill rece
     assert.equal(wire.payload.spill.maxBytes, 8192);
   } else {
     assert.ok(result.stdout.includes(required.text));
-    assert.match(result.stdout, /^notice: inline text output of \d+ bytes exceeds the 8192-byte budget; full response saved as JSON in the artifact\.$/m);
+    assert.match(result.stdout, /^notice: inline text output of \d+ bytes exceeds the 8192-byte budget; full response saved as text in the artifact\.$/m);
   }
 });

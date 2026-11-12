@@ -193,7 +193,7 @@ export type HelpNode = {
   readonly presentation?: "query" | "outcome";
   readonly levels?: Readonly<Record<string, { readonly selectors: readonly string[]; readonly output: "bounded" | "artifact-eligible" }>>;
   readonly payload?: import("../input.js").PayloadDeclaration & { readonly validatePath?: string };
-  readonly output?: "binary";
+  readonly output?: "binary" | "artifact-eligible";
   readonly flows: readonly { readonly id: string; readonly steps: readonly { readonly path: string; readonly description: string }[] }[];
 };
 /** These APIs are offline: they never need a context, host or lazy handler. */

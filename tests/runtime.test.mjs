@@ -118,6 +118,24 @@ test('resolved policy retains identity across finalization for explicit artifact
   assert.equal(result.exitCode, 0, result.stdout + result.stderr);
   assert.equal(wire(result).payload.artifact.path, '/artifacts/data.json');
 });
+test('a command whose own output is artifact-eligible accepts --out without a level and saves what the caller asked to read', async () => {
+  const load = () => ({ default: { run: runner({ run: async () => ({ ok: true, data: { title: 'Notes' } }), text: data => `# ${data.title}` }) } });
+  const text = fixture({ spec: { output: 'artifact-eligible' }, load });
+  const printed = await run(text, ['inspect', '--out', 'notes.md']);
+  assert.equal(printed.exitCode, 0, printed.stdout + printed.stderr);
+  assert.equal(new TextDecoder().decode(text.host.filesSnapshot()['/artifacts/notes.md']), '# Notes\n');
+  const json = fixture({ spec: { output: 'artifact-eligible' }, load });
+  const result = await run(json, ['inspect', '--out', 'notes.json', '--json']);
+  assert.equal(wire(result).payload.artifact.contains, 'data');
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(json.host.filesSnapshot()['/artifacts/notes.json'])), { title: 'Notes' });
+});
+test('a command that declares no artifact output still refuses --out', async () => {
+  const x = fixture();
+  const result = await run(x, ['inspect', '--out', 'notes.md', '--json']);
+  assert.equal(result.exitCode, 2);
+  assert.equal(wire(result).error.code, 'KERNEL_USAGE');
+  assert.deepEqual(x.events, []);
+});
 test('omitted host uses Node capabilities without process output', async () => {
   let observed = false;
   const x = fixture({ run: async ({ ctx }) => { observed = await ctx.host.sha256(new Uint8Array()) === 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'; return { ok: true, data: {} }; }, artifacts: { directory: '.', forbiddenRoots: [] } });

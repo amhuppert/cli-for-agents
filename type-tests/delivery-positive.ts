@@ -17,6 +17,13 @@ const command = family.defineCommand(binarySpec, { examples: [{ why: "Export", o
   levels: { full: async () => ({ ok: true, binary: request }) },
 } }) });
 invocation(command, { out: "export.bin" });
+// A command whose own result can be large takes a destination without a level.
+const largeSpec = { ...readSpec, path: "transcript", output: "artifact-eligible" } as const;
+const large = family.defineCommand(largeSpec, { examples: [{ why: "Save the transcript", out: "transcript.md" }, { why: "Save every row", level: "full", out: "all.md" }], handler: async () => ({ default: {
+  run: runner<HandlerInput<typeof largeSpec, never, {}>, Summary, never>({ run: async () => ({ ok: true, data: { entries: 2 } }), text: summary => String(summary.entries) }),
+  levels: { full: async () => ({ ok: true, data: { entries: 2 } }) },
+} }) });
+invocation(large, { out: "transcript.md" });
 const doctor = family.defineCommand(readSpec, { examples: [{ why: "Read" }], handler: async () => ({ default: read }) });
 const cli = createCli({ name: "example", version: "0", family, commands: [command, doctor], contexts: {}, doctor: invocation(doctor, {}), documentation: { directory: "docs" }, output: { artifacts: { resolve: async ({ env }) => ({ directory: env["ARTIFACTS"] ?? "/configured/artifacts", forbiddenRoots: ["/data"] }) } } });
 const signal = new AbortController().signal;

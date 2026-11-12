@@ -33,6 +33,25 @@ Keep `--scripts` on publication and do not use bare `yalc push`; it defaults
 scripts off and would copy whatever `dist` happens to exist. yalc 1.0.0-pre.53 is
 the tested version.
 
+## Text responses spill and export as text
+
+A successful response read as text is now saved as text. An automatic spill holds the
+complete text output that did not fit (`format: "text"`, `text/plain`,
+`contains: "response"`, `<sha>-response.txt`), and the notice says `saved as text`.
+An explicit `--out` in text mode holds the command's text rendering only
+(`contains: "data"`). `--json` is unchanged, and a failed response is still saved as
+the complete JSON envelope in both formats.
+
+A command whose own result can be large may declare `output: "artifact-eligible"` on
+its spec to accept `--out` without a level.
+
+Change these in the consumer:
+
+- Assertions and documentation that say a text-mode spill or text-mode `--out`
+  contains JSON. Read `artifact.format` and `artifact.contains` instead of assuming.
+- Handlers that return a `binaryArtifact` only to give a reader text in a file can
+  return their data and declare `output: "artifact-eligible"`.
+
 ## Truncation-safe outcomes
 
 Writes and generated validation twins now put their outcome after details and
@@ -124,7 +143,7 @@ A successful spill no longer carries the issue
 prints one kernel line instead:
 
 ```text
-notice: inline text output of 40213 bytes exceeds the 32768-byte budget; full response saved as JSON in the artifact.
+notice: inline text output of 40213 bytes exceeds the 32768-byte budget; full response saved as text in the artifact.
 artifact: {"path": ...}
 ```
 

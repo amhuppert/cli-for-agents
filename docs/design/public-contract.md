@@ -80,7 +80,8 @@ Caller inputs and handler inputs are distinct:
   as `--context --full`. Selection requires a unique most-specific declared set;
   ties, incomparable matches and extra selector tokens fail. Domain filters remain
   independent. An artifact-eligible level permits `--out`; finite binary commands
-  permit it without a level.
+  permit it without a level, and so does a command that declares
+  `output: "artifact-eligible"` because its own result can be large.
 - `invocation` checks exact caller inputs and preserves argument token boundaries.
   Secret flags are excluded; only a declared credential environment fallback makes
   omission runnable. `validationInvocation` targets the generated read-only twin.
@@ -258,8 +259,8 @@ A successful automatic spill is normal delivery, not a diagnostic. The artifact
 payload carries `spill: { format, inlineBytes, maxBytes }`: the attempted complete
 serialized stdout plus stderr in the requested format, and the run budget. Text
 prints `notice: inline <text|JSON> output of <inlineBytes> bytes exceeds the
-<maxBytes>-byte budget; full response saved as JSON in the artifact.` followed by the
-`artifact:` manifest line, whose `bytes` is the size of that compact JSON file. Success keeps
+<maxBytes>-byte budget; full response saved as <text|JSON> in the artifact.` followed by the
+`artifact:` manifest line, whose `bytes` is the size of the saved file. Success keeps
 `ok`, effect and exit code and gains no `KERNEL_OUTPUT` issue; legitimate issues
 stay while they fit, and the complete response artifact holds any that must be
 dropped. A failed primary response spills the same way and keeps its classification.
@@ -301,9 +302,20 @@ that returns one large field. A text renderer prints the reveal itself, for exam
 with `renderInvocation` and the CLI's own name.
 
 `binaryArtifact` snapshots finite `Uint8Array` bytes and carries separate JSON
-summary/media type/basename. It always uses the artifact writer. Automatic response
-spill contains JSON; explicit JSON `--out` can contain data only, as the manifest
-states. No streaming source or direct byte stdout path exists.
+summary/media type/basename. It always uses the artifact writer. No streaming source
+or direct byte stdout path exists.
+
+A non-binary artifact keeps the representation the caller asked to read, and the
+manifest states it:
+
+| Request | Automatic spill | Explicit `--out` |
+| --- | --- | --- |
+| `--json` | the complete envelope (`format: "json"`, `contains: "response"`) | the command data only (`contains: "data"`) |
+| text, success | the complete text output that did not fit (`format: "text"`, `text/plain`, `contains: "response"`) | the command's text rendering only (`contains: "data"`) |
+| text, failure | the complete envelope as JSON | the complete envelope as JSON |
+
+A failed response stays JSON in both formats, so its structured diagnostics can be
+inspected without rerunning a mutation.
 
 Text success is stdout; coherent text failure is stderr. JSON is one envelope on
 stdout. `main` owns SIGINT/SIGTERM cancellation, stream writes, callback/drain

@@ -71,7 +71,7 @@ export function makeFamily<Contexts, D extends ErrorDefinitions, G extends Reado
     if (!["read", "write"].includes(snapshot.effects)) throw new TypeError("Invalid command effects.");
     if (snapshot.presentation !== undefined && (snapshot.presentation !== "outcome" && snapshot.presentation !== "query"
       || snapshot.effects === "write" && snapshot.presentation !== "outcome")) throw new TypeError("Invalid command presentation.");
-    if (snapshot.output !== undefined && snapshot.output !== "binary") throw new TypeError("Invalid output kind.");
+    if (snapshot.output !== undefined && snapshot.output !== "binary" && snapshot.output !== "artifact-eligible") throw new TypeError("Invalid output kind.");
     if (snapshot.passthrough !== undefined && snapshot.passthrough !== true) throw new TypeError("Invalid passthrough marker.");
     if (typeof binding.handler !== "function") throw new TypeError("Expected lazy handler function.");
     const model = inputModel(snapshot, globalFlags);

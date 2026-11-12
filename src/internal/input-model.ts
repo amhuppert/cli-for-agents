@@ -214,7 +214,7 @@ export function inputModel(spec: CommandSpec, globals: Readonly<Record<string, F
     add("file", { description: "Read structured payload from a file or stdin (-).", value: { kind: "file", maxBytes: spec.payload.maxBytes }, required: text === undefined }, "payload");
   }
   for (const name of ["help", "json", "version"] as const) add(name, { description: `${name} output.`, value: { kind: "boolean" } }, "framework");
-  if (spec.output === "binary" || Object.values(spec.levels ?? {}).some(l => l.output === "artifact-eligible")) add("out", { description: "Write artifact to this output destination. Relative paths resolve inside the artifact directory, which is created when needed; absolute paths must stay inside it. The destination's parent directory must exist. Existing files are reused only when their bytes are identical; they are never overwritten.", value: { kind: "output-path" } }, "framework");
+  if (spec.output !== undefined || Object.values(spec.levels ?? {}).some(l => l.output === "artifact-eligible")) add("out", { description: "Write artifact to this output destination. Relative paths resolve inside the artifact directory, which is created when needed; absolute paths must stay inside it. The destination's parent directory must exist. Existing files are reused only when their bytes are identical; they are never overwritten.", value: { kind: "output-path" } }, "framework");
   return Object.freeze({ spec, flags: Object.freeze(entries), selectors: Object.freeze(selectors) });
 }
 
@@ -305,7 +305,7 @@ export function checkCaller(model: InputModel, caller: object, suggestion: boole
     extra.level = input["level"];
   }
   if (input["out"] !== undefined) {
-    if (model.spec.output !== "binary" && (extra.level === undefined || model.spec.levels?.[extra.level]?.output !== "artifact-eligible")) throw new TypeError("Output path requires artifact-eligible selection.");
+    if (model.spec.output === undefined && (extra.level === undefined || model.spec.levels?.[extra.level]?.output !== "artifact-eligible")) throw new TypeError("Output path requires artifact-eligible selection.");
     extra.out = scalar(model.flags["out"]!.definition.value, input["out"]) as string;
   }
   if (model.spec.passthrough) {
