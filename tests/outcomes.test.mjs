@@ -65,7 +65,9 @@ test('validation twins emit a final verdict after their generated hint', async (
   const x = fixture({ payload: { maxBytes: bytes(200), validatePath: 'validate', examples: [{ payload: {}, why: 'Validate' }] } });
   const output = await x.run(['validate', '--file', '/payload.json']);
   assert.equal(output.exitCode, 0);
-  assert.match(lines(output).at(-1), /^outcome: success; effect: read/);
+  // The last line alone is the verdict: a caller that trims to it needs no JSON line above.
+  assert.equal(lines(output).at(-1), 'outcome: success; effect: read; state: valid');
+  assert.deepEqual(JSON.parse((await x.run(['validate', '--file', '/payload.json', '--json'])).stdout).outcome, { state: 'valid' });
   assert.match(output.stdout, /hint: Apply the validated payload/);
   assert.equal(helpNode(x.cli, 'validate').presentation, 'outcome');
 });

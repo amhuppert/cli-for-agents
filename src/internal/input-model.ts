@@ -281,8 +281,12 @@ export function checkCaller(model: InputModel, caller: object, suggestion: boole
     const inline = text && Object.hasOwn(suppliedFlags, text.flag) ? suppliedFlags[text.flag] : undefined;
     const textFile = text && Object.hasOwn(suppliedFlags, `${text.flag}-file`) ? suppliedFlags[`${text.flag}-file`] : undefined;
     if (text) {
-      if ([input["file"], inline, textFile].filter(value => value !== undefined).length !== 1) {
-        throw new InputValidationError("payload source", ["file"], `Supply exactly one of --file, --${text.flag}, or --${text.flag}-file.`);
+      // A file may accompany one text form: the text then becomes its field of the file's object.
+      if (inline !== undefined && textFile !== undefined) {
+        throw new InputValidationError("payload source", ["file"], `Supply only one of --${text.flag} and --${text.flag}-file.`);
+      }
+      if (input["file"] === undefined && inline === undefined && textFile === undefined) {
+        throw new InputValidationError("payload source", ["file"], `Supply --file, --${text.flag} or --${text.flag}-file; --file may accompany either text form.`);
       }
       if (inline !== undefined) {
         extra.payloadText = callerValue(model.flags[text.flag]!.definition.value, inline, `flag --${text.flag}`, ["flags", text.flag]) as string;

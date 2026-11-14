@@ -3,9 +3,10 @@ name: agent-feedback-tiers
 description: >-
   Steer agents from tool output using a three-tier feedback contract (hint,
   reminders, instruction), truncation-safe line ordering, and an evidence-gated
-  admission rule for server-authored reminders. Use when designing tool output
-  guidance, ordering output lines to survive head/tail trimming, chaining
-  multi-step CLI flows, or rationing runtime reminders.
+  admission rule for server-authored reminders and for notifications that wake
+  an agent. Use when designing tool output guidance, ordering output lines to
+  survive head/tail trimming, chaining multi-step CLI flows, rationing runtime
+  reminders, or deciding which events may start an agent's turn.
 ---
 
 # Agent Feedback Tiers
@@ -61,6 +62,16 @@ Ship a reminder only when **all four** conditions hold:
 - Require an `evidence` field on every rule definition citing the originating failure, and log rule firings (rule IDs and context) so effectiveness can be measured.
 - Require **measured post-hoc evidence** that existing reminders reduced protocol violations (stalls, breaker trips, scope creep) before adding rules or expanding to new command families.
 - Apply the same scarcity rule to explanatory rationale: attach a one-line `why:` to refusals, never to success output (`designed-friction`).
+
+## Deliveries that start a turn
+
+A notification that wakes an idle agent costs a whole turn: the agent re-reads its context to answer one message. Ration these deliveries as strictly as reminders:
+
+- **Wake only for a decision.** Start a turn when the recipient must decide or act: a question, a halt, a result, a refusal. Progress the system handles itself (a failed review the engine sends back for rework, a completed step) is information, not a decision.
+- **Make informational events opt-in, or let them ride.** Deliver them with the next turn that starts for another reason, or only to recipients that subscribed. A default-on notice whose own text says `no action needed` is the signal that it should not have started a turn.
+- **Coalesce what settles together.** When several results belong to one step (each reviewer's verdict on one round), deliver them once the step has settled, in one message.
+- **Put the unsubscribe where the notice is read.** State how to stop or change a notice in the notice itself. A receipt printed at subscription time is trimmed or forgotten long before the notice arrives.
+- **Stamp replays.** A notice created late (after an upgrade or a recovery) carries the time of the event it describes and says it is historical, so it does not read as a new failure.
 
 ## Related skills
 

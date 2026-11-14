@@ -46,8 +46,8 @@ type PayloadTextNames<S extends CommandSpec> = PayloadTextFlag<S> | `${PayloadTe
 type PayloadInput<S extends CommandSpec> = S extends { readonly payload: PayloadDeclaration }
   ? [PayloadTextFlag<S>] extends [never] ? { readonly file: string }
     : { readonly file: string; readonly flags?: { readonly [K in PayloadTextNames<S>]?: never } }
-      | { readonly file?: never; readonly flags: { readonly [K in PayloadTextFlag<S>]: string } & { readonly [K in `${PayloadTextFlag<S>}-file`]?: never } }
-      | { readonly file?: never; readonly flags: { readonly [K in PayloadTextFlag<S>]?: never } & { readonly [K in `${PayloadTextFlag<S>}-file`]: string } }
+      | { readonly file?: string; readonly flags: { readonly [K in PayloadTextFlag<S>]: string } & { readonly [K in `${PayloadTextFlag<S>}-file`]?: never } }
+      | { readonly file?: string; readonly flags: { readonly [K in PayloadTextFlag<S>]?: never } & { readonly [K in `${PayloadTextFlag<S>}-file`]: string } }
   : { readonly file?: never };
 /** Dispatch owns these selectors; a level's runner need not parse its own selector flag. */
 type LevelInput<S extends CommandSpec> = ({ readonly level?: never } & (S extends { readonly output: "binary" | "artifact-eligible" } ? { readonly out?: string } : { readonly out?: never })) | (

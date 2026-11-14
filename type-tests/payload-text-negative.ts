@@ -1,12 +1,8 @@
-import { commandsFor, defineErrors, invocation, validationInvocation, type HandlerContext } from "cli-for-agents";
+import { commandsFor, defineErrors, invocation, type HandlerContext } from "cli-for-agents";
 import { promptCommand, promptSpec } from "./input-positive.js";
 
 // @ts-expect-error A payload source is required.
 invocation(promptCommand, {});
-// @ts-expect-error JSON and inline text are exclusive.
-invocation(promptCommand, { file: "task.json", flags: { prompt: "work" } });
-// @ts-expect-error JSON and text file are exclusive.
-validationInvocation(promptCommand, { file: "task.json", flags: { "prompt-file": "task.txt" } });
 // @ts-expect-error Inline text and text file are exclusive.
 invocation(promptCommand, { flags: { prompt: "work", "prompt-file": "task.txt" } });
 // @ts-expect-error Text must be a string.

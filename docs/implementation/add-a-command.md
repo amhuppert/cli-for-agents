@@ -80,15 +80,19 @@ payload: {
 }
 ```
 
-This accepts exactly one of `--file request.json`, `--prompt 'Fix the failing test'`,
-or `--prompt-file task.txt` (also `-` for stdin). The latter two decode as
-`{ brief: text }` through the same schema and preparation as JSON input. No handler
+This accepts `--file request.json`, `--prompt 'Fix the failing test'` or
+`--prompt-file task.txt` (also `-` for stdin). The latter two decode as
+`{ brief: text }` through the same schema and preparation as JSON input.
+`--file settings.json --prompt-file task.txt` combines them: the text becomes
+field `brief` of the file's object, which must not already hold it. Offer that
+form whenever the field is a document: the caller writes the document as a text
+file and never escapes it into JSON. No handler
 parsing is needed. File contents, including whitespace and a UTF-8 BOM, stay literal;
 `maxBytes` bounds the raw text. A text write hashes the JSON encoding of that object.
 Use `{ flags: { prompt: "Fix the failing test" }, why: "A prose task" }` for a
 command example, or the same input without `why` for `invocation` and
-`validationInvocation`. The generated help and validation twin share all three
-spellings. Avoid flag names that collide with domain flags, globals, or selectors.
+`validationInvocation`. The generated help and validation twin share every
+spelling. Avoid flag names that collide with domain flags, globals, or selectors.
 
 ### Plain read
 
@@ -214,7 +218,8 @@ return {
 ```
 
 The declaration names `claim validate`; that twin shares decoding and preparation
-and cannot call commit. It returns `{ valid: true, payloadHash, preview }` and, when
+and cannot call commit. It returns `{ valid: true, payloadHash, preview }`, ends
+with `outcome: …; state: valid` unless your preparation supplies an outcome, and, when
 the invocation replays faithfully, the hint `Apply the validated payload: workspace
 claim apply --file=<path>`. The generated hint keeps arguments, globals and file
 paths, and is omitted for stdin, supplied secrets and passthrough tokens. A

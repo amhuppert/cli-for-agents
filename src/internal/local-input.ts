@@ -123,7 +123,23 @@ export async function resolveLocalInput<Contexts, Code extends string, G extends
       }
     }
     if (payloadText !== undefined) {
-      payload = frozenJson({ [model.spec.payload!.textInput!.field]: payloadText });
+      const { field, flag } = model.spec.payload!.textInput!;
+      const file = input.sources.find(source => source.kind === "payload" && source.name === "file");
+      if (file === undefined) payload = frozenJson({ [field]: payloadText });
+      else {
+        // The file carries the settings and the text its document: one object, each field named once.
+        const text = `--${flag}${input.payloadText === undefined ? "-file" : ""}`;
+        if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
+          throw fail(file, "Payload file cannot take a text input.", `must hold a JSON object to be combined with ${text}: the text becomes its field ${JSON.stringify(field)}.`);
+        }
+        if (Object.hasOwn(payload, field)) {
+          throw fail(file, "Payload names its text field twice.", `already holds field ${JSON.stringify(field)}, which ${text} supplies; give it once.`);
+        }
+        payload = frozenJson({ ...payload, [field]: payloadText });
+        if (new TextEncoder().encode(JSON.stringify(payload)).byteLength > file.maxBytes) {
+          throw fail(file, "Payload exceeds its byte limit.", `and ${text} together exceed the ${file.maxBytes}-byte limit.`);
+        }
+      }
       payloadBytes = new TextEncoder().encode(JSON.stringify(payload));
     }
     phase = "KERNEL_CONTRACT";

@@ -67,15 +67,21 @@ Caller inputs and handler inputs are distinct:
   registration checks that it is a member read that parses as written. The schema is
   an ordinary command, so it keeps lazy loading, bounded delivery and spill.
 - A payload can declare `textInput: { flag: "prompt", field: "brief", description }`.
-  The same input model derives `--prompt` and `--prompt-file`; exactly one of these
-  or `--file` is required, including on validation twins. Text is preserved literally
-  and wrapped as `{ brief: text }` before the existing schema decoder. `maxBytes`
-  bounds raw UTF-8 text (the JSON wrapper can be larger). Text writes hash the UTF-8
-  bytes of `JSON.stringify({ brief: text })`; JSON file writes retain their original
-  byte hash. Commands without this declaration still require `--file`. Caller
-  examples and invocations use `{ flags: { prompt: text } }`,
-  `{ flags: { "prompt-file": path } }`, or `{ file: path }`; handler flags do not
-  include these generated payload inputs.
+  The same input model derives `--prompt` and `--prompt-file`. A caller supplies
+  `--file`, or one of the two text forms, or `--file` together with one of them,
+  including on validation twins; the two text forms exclude each other. Text is
+  preserved literally and wrapped as `{ brief: text }` before the existing schema
+  decoder. With `--file`, the text becomes field `brief` of the file's JSON object:
+  a file that is not an object, or that already holds that field, is refused, as is
+  a combined payload over `maxBytes`. This is how a caller keeps a long document
+  out of a JSON string: the file carries the settings and the text file the
+  document. `maxBytes` bounds raw UTF-8 text (the JSON wrapper can be larger). Text
+  and combined writes hash the UTF-8 bytes of the `JSON.stringify` of the decoded
+  object; JSON file writes alone retain their original byte hash. Commands without
+  this declaration still require `--file`. Caller examples and invocations use
+  `{ flags: { prompt: text } }`, `{ flags: { "prompt-file": path } }`,
+  `{ file: path }`, or `{ file: path, flags: { "prompt-file": path } }`; handler
+  flags do not include these generated payload inputs.
 - Level keys derive selectors. Explicit nonempty tuples support combinations such
   as `--context --full`. Selection requires a unique most-specific declared set;
   ties, incomparable matches and extra selector tokens fail. Domain filters remain
@@ -113,7 +119,9 @@ A successful preparation returns an opaque `value` and may add a JSON-safe
 `preview` (any JSON value, typed by `Preparation`'s trailing `Preview` parameter)
 and one hint or instruction. The kernel checks only the preview and guidance; it
 never serializes or freezes the value. The validation twin returns
-`{ valid: true, payloadHash, preview? }` with that guidance and never commits. The
+`{ valid: true, payloadHash, preview? }` with that guidance and never commits. Its
+outcome is `{ state: "valid" }` unless the preparation supplies one, so the final
+line of every passing check is its verdict. The
 write prepares again, ignores successful-preparation guidance and preview, passes
 only `{ value, payloadHash }` to commit, and returns commit's own result and
 guidance. A refusal's guidance applies to check and write alike. A check is not an

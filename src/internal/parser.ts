@@ -5,6 +5,27 @@ import type { CheckedInput, FlagEntry } from "./input-model.js";
 /** json is the production selection. explicitJson is defined only for exactly one
  * syntactically valid --json[=true|false] before --, so a test harness can detect a
  * contradiction without inventing a duplicate flag. */
+function editDistance(a: string, b: string): number {
+  let row = Array.from({ length: b.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) next[j] = Math.min(row[j]! + 1, next[j - 1]! + 1, row[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
+    row = next;
+  }
+  return row[b.length]!;
+}
+/** Accepted flags an unknown one resembles: a guess usually keeps the noun (--expected-revision
+ * for --if-revision) or is a near miss in spelling. At most three, the closest first; the
+ * generic "file" suffix alone is no resemblance. */
+function similarFlags(unknown: string, accepted: readonly string[]): string[] {
+  const words = (name: string): string[] => name.split("-").filter(word => word.length > 2 && word !== "file");
+  const mine = new Set(words(unknown));
+  return accepted.map(name => ({ name, shared: words(name).filter(word => mine.has(word)).length, distance: editDistance(unknown, name) }))
+    .filter(candidate => candidate.shared > 0 || unknown.length >= 4 && candidate.distance <= 2)
+    .sort((a, b) => b.shared - a.shared || a.distance - b.distance || a.name.localeCompare(b.name))
+    .slice(0, 3).map(candidate => `--${candidate.name}`);
+}
+
 export type FormatObservation = { readonly json: boolean; readonly explicitJson: boolean | undefined };
 export type TokenResolution = FormatObservation & (
   | { readonly kind: "offline"; readonly route: "help" | "version" | "exit-codes"; readonly path: string }
@@ -58,7 +79,8 @@ export function parseTokens(nodes: Readonly<Record<string, RegistryNode>>, argv:
         const entry = (node.model?.flags ?? sharedFlags)[name];
         if (!entry) {
           const help = [nodes[""]?.summary, node.path, "--help"].filter(Boolean).join(" ");
-          throw new TypeError(`Flag --${name} is not accepted here.${node.model ? "" : " Put command-specific flags after the complete command path."} Use ${help}.`);
+          const similar = similarFlags(name, Object.keys(node.model?.flags ?? sharedFlags));
+          throw new TypeError(`Flag --${name} is not accepted here.${node.model ? "" : " Put command-specific flags after the complete command path."}${similar.length > 0 ? ` Similar: ${similar.join(", ")}.` : ""} Use ${help}.`);
         }
         const values = rawFlags[name] ??= [];
         if (equals >= 0) values.push(token.slice(equals + 1));

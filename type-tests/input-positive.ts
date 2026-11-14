@@ -91,3 +91,6 @@ invocation(promptCommand, { flags: { prompt: "work", verbose: true } });
 invocation(promptCommand, { flags: { "prompt-file": "task.txt" } });
 validationInvocation(promptCommand, { flags: { prompt: "work" } });
 validationInvocation(promptCommand, { flags: { "prompt-file": "task.txt" } });
+// A JSON file may accompany one text form, which supplies the payload's text field.
+invocation(promptCommand, { file: "task.json", flags: { prompt: "work" } });
+validationInvocation(promptCommand, { file: "task.json", flags: { "prompt-file": "task.txt" } });

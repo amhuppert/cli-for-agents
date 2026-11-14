@@ -75,13 +75,45 @@ test("all three spellings share decode and preparation; JSON file behavior is re
   assert.deepEqual(result.wire.payload.data, { brief: "work" });
 });
 
-test("missing and mixed payload alternatives fail before file reads or context acquisition", async () => {
-  for (const flags of [[], ["--file", "missing.json", "--prompt", "work"], ["--file", "missing.json", "--prompt-file", "missing.txt"], ["--prompt", "work", "--prompt-file", "missing.txt"]]) {
+test("a text input may accompany --file and becomes its field of the file's object", async () => {
+  // A long document inside a JSON string forces callers to script the JSON; the file carries the settings, the text its document.
+  const literal = 'Fix "it"\n\n- keep `$HOME`\n';
+  for (const [route, text] of [["launch-check", ["--prompt-file", "prompt.txt"]], ["launch", ["--prompt-file", "prompt.txt"]], ["launch-check", ["--prompt", literal]]]) {
+    const x = fixture({ decode: value => ({ value }) });
+    const result = await x.run([route, "--file", "settings.json", ...text], { files: { "settings.json": '{"title":"T"}', "prompt.txt": literal } });
+    assert.equal(result.exitCode, 0, result.stdout + result.stderr);
+    assert.deepEqual(x.prepared[0].payload, { title: "T", brief: literal });
+    const hash = createHash("sha256").update(JSON.stringify({ title: "T", brief: literal })).digest("hex");
+    assert.equal(route === "launch" ? x.committed[0].payloadHash : result.wire.payload.data.payloadHash, hash);
+    if (text[0] === "--prompt-file") {
+      assert.deepEqual(x.prepared[0].files, [{ kind: "payload", name: "prompt-file", path: "prompt.txt" }, { kind: "payload", name: "file", path: "settings.json" }]);
+      if (route === "launch-check") assert.equal(result.wire.hint, "Apply the validated payload: tool launch --prompt-file=prompt.txt --file=settings.json");
+    }
+  }
+});
+
+test("a combined payload names its field once, is an object, and fits the payload limit", async () => {
+  for (const [files, pattern] of [
+    [{ "settings.json": '{"brief":"in the file"}', "prompt.txt": "work" }, /--file.*already.*"brief".*--prompt-file/],
+    [{ "settings.json": '["not an object"]', "prompt.txt": "work" }, /--file.*JSON object.*--prompt-file/],
+    [{ "settings.json": `{"title":"${"t".repeat(30)}"}`, "prompt.txt": "p".repeat(30) }, /together exceed the 64-byte limit/],
+  ]) {
+    const x = fixture();
+    const result = await x.run(["launch", "--file", "settings.json", "--prompt-file", "prompt.txt"], { files });
+    assert.equal(result.exitCode, 2, result.stdout);
+    assert.deepEqual(x.events, []);
+    assert.match(result.wire.error.why, pattern);
+  }
+});
+
+test("missing and doubled payload text alternatives fail before file reads or context acquisition", async () => {
+  for (const [flags, pattern] of [[[], /Supply --file, --prompt or --prompt-file/], [["--prompt", "work", "--prompt-file", "missing.txt"], /only one of --prompt and --prompt-file/],
+    [["--file", "missing.json", "--prompt", "work", "--prompt-file", "missing.txt"], /only one of --prompt and --prompt-file/]]) {
     const x = fixture();
     const result = await x.run(["launch", ...flags]);
     assert.equal(result.exitCode, 2, result.stdout);
     assert.deepEqual(x.events, []);
-    assert.match(JSON.stringify(result.wire.error), /exactly one.*--file.*--prompt.*--prompt-file/i);
+    assert.match(JSON.stringify(result.wire.error), pattern);
     assert.equal(result.host.calls.some(call => ["read", "stdin"].includes(call.kind)), false);
   }
   const x = fixture({ text: false });
@@ -117,12 +149,12 @@ test("text byte limits apply to raw UTF-8, and file and decoder diagnostics iden
   assert.match(JSON.stringify(result.wire.error), /Brief required/);
 });
 
-test("help, typed references and apply hints describe the same exclusive alternatives", async () => {
+test("help, typed references and apply hints describe the same alternatives", async () => {
   const x = fixture();
   for (const route of ["launch", "launch-check"]) {
     const help = helpNode(x.cli, route);
     assert.deepEqual(help.payload.textInput, textInput);
-    assert.match(help.usage[0], /\(--file <path> \| --prompt <string> \| --prompt-file <path>\)/);
+    assert.match(help.usage[0], /\(--file <path> \[--prompt <string> \| --prompt-file <path>\] \| --prompt <string> \| --prompt-file <path>\)/);
     assert.equal(help.flags.find(flag => flag.name === "file").required, false);
     assert.deepEqual(help.flags.find(flag => flag.name === "prompt").fileAlternative, { name: "prompt-file", maxBytes: 64 });
   }
@@ -131,7 +163,8 @@ test("help, typed references and apply hints describe the same exclusive alterna
     assert.equal(validationInvocation(x.command, { flags }).path, "launch-check");
   }
   assert.throws(() => invocation(x.command, {}));
-  assert.throws(() => invocation(x.command, { file: "input.json", flags: { prompt: "work" } }));
+  assert.throws(() => invocation(x.command, { flags: { prompt: "work", "prompt-file": "prompt.txt" } }));
+  assert.deepEqual(invocation(x.command, { file: "input.json", flags: { "prompt-file": "prompt.txt" } }).flags, { "prompt-file": "prompt.txt", file: "input.json" });
   const result = await x.run(["launch-check", "--prompt", "work"]);
   assert.equal(result.wire.hint, "Apply the validated payload: tool launch --prompt=work");
 });

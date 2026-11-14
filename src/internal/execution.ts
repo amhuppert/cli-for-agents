@@ -193,9 +193,10 @@ export async function execute<Contexts, D extends ErrorDefinitions, G extends Re
       if (!preparation.ok) returned = preparation;
       else if (invocation.validation) {
         // The twin reports only framework-owned facts, the preview, and check guidance.
+        // Its verdict is the final line: callers trim a check to that line, and the data above is JSON.
         const { ok: _ok, value: _opaque, preview, ...guidance } = preparation;
         returned = { ok: true, data: { valid: true, payloadHash: local.input.payloadHash,
-          ...("preview" in preparation ? { preview } : {}) }, ...guidance };
+          ...("preview" in preparation ? { preview } : {}) }, outcome: { state: "valid" }, ...guidance };
       } else {
         request.signal.throwIfAborted();
         const hash = contractCheck(() => checkedSha256(local.input.payloadHash));

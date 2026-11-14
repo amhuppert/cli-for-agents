@@ -35,3 +35,27 @@ for (const scenario of [
     assert.equal(touched, 0);
   }
 });
+
+test("an unknown flag names the accepted flags it resembles, and none when nothing is close", async () => {
+  const family = commandsFor()({ errors: defineErrors({}), globalFlags: {} });
+  const base = { summary: "Update", description: "Update a note", requires: "none", effects: "read", args: [] };
+  const string = description => ({ description, value: { kind: "string" } });
+  const doctor = family.defineCommand({ ...base, path: "doctor", flags: {} }, { examples: [{ why: "Diagnose" }], handler: async () => { throw new Error("doctor touched"); } });
+  const command = family.defineCommand({ ...base, path: "update", flags: {
+    "if-revision": { description: "Revision the note must still have", value: { kind: "integer", min: 1 } },
+    hook: { ...string("The note's hook"), fileSource: { maxBytes: 64 } }, scope: string("Scope"), status: string("Status"),
+  } }, { examples: [{ flags: { "if-revision": 1 }, why: "Update" }], handler: async () => { throw new Error("handler touched"); } });
+  const cli = createCli({ name: "tool", version: "1", family, commands: [doctor, command], contexts: {}, doctor: invocation(doctor, {}), output: { artifacts: { directory: "/artifacts", forbiddenRoots: [] } } });
+  const refusal = async flag => {
+    const result = await runCli(cli, { argv: ["update", flag, "1", "--json"], env: {}, host: createTestHost(), signal: new AbortController().signal });
+    assert.equal(result.exitCode, 2);
+    return decodeEnvelope(JSON.parse(result.stdout)).error.issues[0].message;
+  };
+  // A guessed name usually keeps the noun: --expected-revision for --if-revision.
+  assert.equal(await refusal("--expected-revision"), "Flag --expected-revision is not accepted here. Similar: --if-revision. Use tool update --help.");
+  // A near miss in spelling.
+  assert.equal(await refusal("--scop"), "Flag --scop is not accepted here. Similar: --scope. Use tool update --help.");
+  // The generic file suffix alone is no resemblance.
+  assert.equal(await refusal("--answer-file"), "Flag --answer-file is not accepted here. Use tool update --help.");
+  assert.equal(await refusal("--unrelated"), "Flag --unrelated is not accepted here. Use tool update --help.");
+});
