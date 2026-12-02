@@ -43,6 +43,8 @@ High frustration predicts **route-around risk** (where future agents will work a
 
 Route every finding to a concrete owner—**instruction file** (`AGENTS.md`, `CLAUDE.md`, read-on-demand doc), **skill** (rule, trigger description, failure mode), **tool/CLI** (exit code, `validate` verb, guardrail), **workflow/process** (decomposition, gate, review step), or **config** (budgets, timeouts, model/effort defaults)—and cite the originating incident when adding guidance (`earned-guidance-docs`). Drop ownerless observations like `"the agent should be more careful"`.
 
+Before changing a default or a piece of guidance, find the audit that set it and state why both observations hold. A setting at issue is often an earlier audit's remedy, right for its own evidence.
+
 Map recurring findings to stable failure-mode names:
 
 | Failure mode | Signal | Canonical fix class |
@@ -53,6 +55,8 @@ Map recurring findings to stable failure-mode names:
 | Unexplained stall gap | Wall time covered by no recorded activity | Instrument orchestration dead air |
 | Hung/silent turn | Long stretch with zero events | Add liveness watchdog; treat as a reliability incident |
 | Scratch debris in commits | Temp files or logs shipped in the final change | Add pre-publish hygiene gate |
+| Non-converging review loop | No finding repeats; one obligation draws most findings; rework grows the code each round | Bound or split the obligation; arbitrate early |
+| Ruling stack | Successive rulings cite and partly replace each other | One current ruling per question; supersede structurally |
 
 ## Related skills
 

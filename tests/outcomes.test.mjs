@@ -159,3 +159,56 @@ test('wire outcome admission enforces the aggregate serialized byte limit', asyn
 test('write declarations refuse query presentation at runtime', () => {
   assert.throws(() => fixture({ presentation: 'query' }), /presentation/);
 });
+
+// LIB-1: a command states how much of its own failure text stays inline.
+function runnerFixture({ failureDetail } = {}) {
+  const errors = defineErrors({ CHECK_FAILED: { exitClass: 'failed', description: 'The registered check failed.' } });
+  const family = commandsFor()({ errors, globalFlags: {} });
+  const base = { summary: 'Check', description: 'Check', requires: 'none', args: [], flags: {} };
+  const doctor = family.defineCommand({ ...base, path: 'doctor', effects: 'read' }, {
+    examples: [{ why: 'Inspect' }], handler: async () => ({ default: { run: async () => ({ ok: true, data: null }) } }),
+  });
+  const failures = Array.from({ length: 200 }, (_, index) => `src/file${String(index).padStart(3, '0')}.ts(1,1): error TS2322: Type 'string' is not assignable.`);
+  const check = family.defineCommand({ ...base, path: 'check', effects: 'read', presentation: 'outcome', ...(failureDetail ? { failureDetail } : {}) }, {
+    examples: [{ why: 'Run' }],
+    handler: async () => ({ default: { run: runner({
+      run: async ({ ctx }) => ({ ok: false, error: ctx.errors.error('CHECK_FAILED', { message: 'Check failed with exit 2' }), data: { failures } }),
+      text: data => data.failures.join('\n'),
+    }) } }),
+  });
+  const host = createTestHost({ directories: ['/artifacts'] });
+  const cli = createCli({ name: 'tool', version: '1', family, commands: [doctor, check], contexts: {}, doctor: invocation(doctor, {}),
+    output: { maxBytes: bytes(32768), artifacts: { directory: '/artifacts', forbiddenRoots: [] } } });
+  return { failures, host, run: (argv = ['check']) => runCli(cli, { argv, env: {}, host, signal: new AbortController().signal }) };
+}
+test("a command's failureDetail keeps that much failure text inline, first failures first", async () => {
+  const x = runnerFixture({ failureDetail: { maxBytes: bytes(4096) } });
+  const output = await x.run();
+  assert.equal(output.exitCode, 1);
+  const kept = output.stderr.split('\n').filter(line => line.startsWith('src/file'));
+  assert.equal(kept[0], x.failures[0]);
+  const keptBytes = kept.reduce((sum, line) => sum + Buffer.byteLength(line) + 1, 0);
+  assert.ok(keptBytes > protocolLimits.errorDetailBytes && keptBytes <= 4096, `kept ${keptBytes} bytes`);
+  assert.deepEqual(kept, x.failures.slice(0, kept.length));
+  assert.match(output.stderr, new RegExp(`notice: partial output: showing the first ${kept.length} of 200 lines`));
+  const manifest = JSON.parse(output.stderr.split('\n').find(line => line.startsWith('artifact: ')).slice('artifact: '.length));
+  assert.equal(manifest.reason, 'diagnostics_exceeded');
+  // The failure text is rendered from data, so an omitted failure is recoverable from the artifact.
+  const saved = JSON.parse(new TextDecoder().decode(x.host.filesSnapshot()[manifest.path]));
+  assert.equal(saved.payload.data.failures[199], x.failures[199]);
+  assert.match(lines(output).at(-1), /^outcome: failed; exit: failed; code: CHECK_FAILED/);
+  const json = JSON.parse((await x.run(['check', '--json'])).stdout);
+  assert.equal(json.payload.data.failures.length, 200, '--json is unaffected');
+});
+test('without failureDetail a failure keeps its first four detail lines', async () => {
+  const x = runnerFixture();
+  const output = await x.run();
+  const kept = output.stderr.split('\n').filter(line => line.startsWith('src/file'));
+  assert.deepEqual(kept, x.failures.slice(0, 4));
+});
+test('failureDetail must be a byte count', () => {
+  for (const failureDetail of [{ maxBytes: -1 }, {}, '4096', { maxBytes: 4096.5 }, { maxBytes: 4096, extra: true }]) {
+    assert.throws(() => runnerFixture({ failureDetail }), TypeError, JSON.stringify(failureDetail));
+  }
+  assert.doesNotThrow(() => runnerFixture({ failureDetail: { maxBytes: bytes(4096) } }));
+});

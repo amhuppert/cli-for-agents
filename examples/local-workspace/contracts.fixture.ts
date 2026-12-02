@@ -99,6 +99,17 @@ export function localContractFixtures(): ContractFixtures {
       return { inline, spilled, budget: bytes(8192), expectedSpill,
         artifactBytes: await fixture.host.files.read(manifest.path, bytes(65536), signal()) };
     }),
+    // Every query command's largest default-level result: the longest titles, a maximum-size body
+    // (which only show --full may print) and the widest page.
+    'default-level-inline': () => workspace(async fixture => {
+      for (const id of ['n1', 'n2', 'n3', 'n4']) success(await json(fixture, ['update', id, '--title', '😀'.repeat(100)]));
+      success(await json(fixture, ['ingest', 'n1', '--source', await input(fixture, 'largest.txt', 'x'.repeat(65536))]));
+      return { unverified: [], runs: [
+        { command: 'doctor', ...await pair(fixture, ['doctor']) },
+        { command: 'query', ...await pair(fixture, ['query', '--limit', '20']) },
+        { command: 'show', ...await pair(fixture, ['show', 'n1']) },
+      ] };
+    }),
     'operation-recovery': async () => {
       async function failed(format: 'text' | 'json') {
         return workspace(async fixture => {

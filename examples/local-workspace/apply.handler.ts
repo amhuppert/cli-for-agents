@@ -18,4 +18,6 @@ export default mutation<typeof applySpec, Workspace, Claim, typeof errors.defini
     const receipt = saved.receipts[saved.receipts.length - 1]!;
     return { effect: 'applied', recovery: recoveryFacts([{ kind: 'receipt', id: receipt.id }]), result: { ok: true, data: { receipt }, instruction: instruction('claim-saved', appliedInstruction) } };
   },
+  // `claim validate` prints this summary; --json keeps the structured preview.
+  previewText: preview => `claim on ${preview.nodeId} ${JSON.stringify(preview.nodeTitle).replace(/[\u007f-\u009f\u2028\u2029]/g, character => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`)}: ${preview.characters} characters; ${preview.existingClaims} existing claims`,
 });

@@ -2,7 +2,7 @@ import { recordTestDelivery } from "./test-observation.js";
 import type { AnyPayload, ArtifactPolicy, ResolvedArtifactPolicy, ArtifactManifest, AnyBinaryArtifactRequest } from "../disclosure.js";
 import type { Host, RunResult } from "../runtime/index.js";
 import type { AssembledResponse } from "./response.js";
-import { renderResponse } from "./response.js";
+import { exitCodeOf, renderResponse, textOutput, textSections } from "./response.js";
 import type { AnyEnvelope, SecondaryFailure } from "../results.js";
 import type { Bytes } from "../values.js";
 import { bytes } from "../values.js";
@@ -119,23 +119,32 @@ export async function writeArtifact(request: {
   try { destination = await host.files.canonicalPath(target); }
   catch { throw artifactWriteError("destination path could not be resolved.", path.resolve(target), policy.directory); }
   if (!within(destination, policy.directory) || destination === policy.directory) throw artifactWriteError(
-    "destination is outside the artifact directory; choose a path inside it.", destination, policy.directory);
+    "destination is outside the artifact directory. --out writes only inside it, so an export can never replace a project file; pass a bare filename or a path under that directory.", destination, policy.directory);
   if (policy.forbiddenRoots.some(root => within(destination, root))) throw artifactWriteError(
-    "destination is inside a forbidden root.", destination, policy.directory);
+    "destination is inside a forbidden root, which keeps exports out of application data; choose another path inside the artifact directory.", destination, policy.directory);
   let parentKind: Awaited<ReturnType<Host["files"]["kind"]>>;
   try { parentKind = await host.files.kind(path.dirname(destination)); }
   catch { throw artifactWriteError("parent directory could not be inspected; check access permissions.", destination, policy.directory); }
   if (parentKind !== "directory") throw artifactWriteError(
     "parent directory does not exist; create it or pass a bare filename to --out.", destination, policy.directory);
+  // A content-addressed name is what an earlier receipt describes; an export never replaces it.
+  if (metadata.out !== undefined && /^[a-f0-9]{64}-/.test(path.basename(destination))) throw artifactWriteError(
+    "destination is a content-addressed artifact that an earlier receipt describes; choose another name.", destination, policy.directory);
+  // The receipt must be reportable before anything is published or replaced.
+  try { assertText(destination); }
+  catch { throw artifactWriteError("destination path contains characters a receipt cannot report; choose another name.", destination, policy.directory); }
   const manifest = { path: destination, format: metadata.format, mediaType: metadata.mediaType,
     bytes: bytes(data.byteLength), sha256: hash, reason: metadata.reason, contains: metadata.contains };
   // Refuse an unreportable path before publishing anything.
   try { assertSerializedLimit(manifest, protocolLimits.manifest); }
   catch { throw artifactWriteError("artifact manifest exceeds its protocol byte limit.", destination, policy.directory); }
   signal.throwIfAborted();
-  try { await host.files.writeAtomic(destination, data, "reuse-identical-or-refuse"); }
+  // A caller-named export replaces its earlier file; a content-addressed name never needs to.
+  try { await host.files.writeAtomic(destination, data, metadata.out === undefined ? "reuse-identical-or-refuse" : "replace"); }
   catch (error) {
-    const cause = error instanceof ArtifactCollisionError ? "no-overwrite collision: existing file has different bytes."
+    const cause = hasCode(error, "EISDIR") ? "destination names a directory; name a file inside it."
+      : error instanceof ArtifactCollisionError ? metadata.out === undefined ? "content-addressed name collision: a different file already holds this name; inspect the artifact directory."
+        : "destination exists and is not a regular file; choose another name."
       : hasCode(error, "EACCES") || hasCode(error, "EPERM") ? "OS denied write access to the destination or its parent."
         : hasCode(error, "ENOSPC") ? "filesystem has no space for the artifact."
           : "filesystem write failed; inspect directory permissions and available space.";
@@ -151,6 +160,7 @@ export async function deliverBinary(request: AnyBinaryArtifactRequest, policy: R
     reason: out === undefined ? "binary_request" : "explicit_out", ...(out !== undefined ? { out } : {}) }, policy, host, signal);
 }
 
+const encoder = new TextEncoder();
 /** Pure pre-execution check; runtime-composition invokes before loading handlers. */
 export function validateOutputBudget(budget?: Bytes): Bytes {
   const checked = bytes(budget === undefined ? protocolLimits.defaultOutput : budget);
@@ -159,7 +169,6 @@ export function validateOutputBudget(budget?: Bytes): Bytes {
 }
 /** Count only the final serialized streams, including framing and newlines. */
 export function measureOutput(output: { readonly stdout: string; readonly stderr: string }): Bytes {
-  const encoder = new TextEncoder();
   return bytes(encoder.encode(output.stdout).byteLength + encoder.encode(output.stderr).byteLength);
 }
 /** The final bound for every response class. Measures serialized UTF-8 across both
@@ -176,6 +185,14 @@ export async function deliver(response: AssembledResponse, options: {
   readonly host: Host;
   readonly signal: AbortSignal;
   readonly out?: string;
+  /** The caller selected a level declared artifact-eligible: an over-budget success
+   * prints its notice and manifest only, as that level's planned delivery. */
+  readonly artifactLevel?: boolean;
+  /** The command's CommandSpec.failureDetail.maxBytes, when declared. */
+  readonly failureDetailBytes?: Bytes;
+  /** Told when the complete rendering exceeded the budget at a selection nobody
+   * planned to be large: no --out, no binary result, no selected artifact-eligible level. */
+  readonly onSpill?: (spill: Spill) => Promise<void>;
 }): Promise<RunResult> {
   const budget = validateOutputBudget(options.budget);
   const finish = (output: ReturnType<typeof renderResponse>, envelope: AnyEnvelope): RunResult => {
@@ -185,12 +202,24 @@ export async function deliver(response: AssembledResponse, options: {
   };
   const inline = renderResponse(response, options.format);
   const inlineBytes = measureOutput(inline);
-  const diagnosticOverflow = options.format === "text" && !response.envelope.ok && (
-    response.primaryText.split("\n").filter(Boolean).length + (response.envelope.error.issues?.length ?? 0)
-      + response.envelope.error.secondary.length + (response.envelope.error.details === undefined ? 0 : 1) > protocolLimits.errorDetailLines
-    || measureOutput({ stdout: response.primaryText, stderr: JSON.stringify({ issues: response.envelope.error.issues,
-      details: response.envelope.error.details, secondary: response.envelope.error.secondary }) }) > protocolLimits.errorDetailBytes);
-  if (!response.binary && options.out === undefined && inlineBytes <= budget && !diagnosticOverflow) return finish(inline, response.envelope);
+  // The application hears of an unplanned spill only after the response is final, so a
+  // slow or failing sink can never cancel or change what it reports.
+  const unplanned = inlineBytes > budget && !response.binary && options.out === undefined && !options.artifactLevel;
+  const done = async (output: ReturnType<typeof renderResponse>, envelope: AnyEnvelope): Promise<RunResult> => {
+    const result = finish(output, envelope);
+    if (unplanned) await options.onSpill?.({ format: options.format, inlineBytes, maxBytes: budget });
+    return result;
+  };
+  const sections = options.format === "text" ? textSections(response) : undefined;
+  const limit = options.failureDetailBytes === undefined
+    ? { bytes: protocolLimits.errorDetailBytes, lines: protocolLimits.errorDetailLines }
+    : { bytes: bytes(options.failureDetailBytes), lines: Infinity };
+  // A failure's detail beyond its limit moves to a complete artifact; delivery keeps
+  // the part that fits inline. Secondary failures are counted separately because a
+  // failed artifact write is itself reported there.
+  const diagnosticOverflow = sections !== undefined && !response.envelope.ok && (sections.body.length > limit.lines
+    || linesBytes(sections.body) > limit.bytes || response.envelope.error.secondary.length > protocolLimits.errorDetailLines);
+  if (!response.binary && options.out === undefined && inlineBytes <= budget && !diagnosticOverflow) return done(inline, response.envelope);
   let manifest = response.envelope.payload?.kind === "artifact" ? response.envelope.payload.artifact : undefined;
   let failure: SecondaryFailure | undefined;
   if (response.binary || options.out !== undefined || options.artifacts && !manifest) {
@@ -225,42 +254,152 @@ export async function deliver(response: AssembledResponse, options: {
   if (manifest && response.binary && !failure) {
     const envelope = decodeWireEnvelope({ ...response.envelope, payload: { kind: "artifact", artifact: manifest, summary: response.binary.summary } });
     const output = renderResponse({ ...response, envelope, primaryText: `${response.primaryText}\nartifact: ${JSON.stringify(manifest)}`.trimStart() }, options.format);
-    if (measureOutput(output) <= budget && !diagnosticOverflow) return finish(output, envelope);
+    if (measureOutput(output) <= budget && !diagnosticOverflow) return done(output, envelope);
   }
   // An automatic spill is normal delivery: disclose the attempted size, not an issue.
   const spill = manifest?.reason === "stdout_budget_exceeded" ? { format: options.format, inlineBytes, maxBytes: budget } : undefined;
-  let envelope = compactEnvelope(response.envelope, manifest, failure, spill, false, diagnosticOverflow);
-  let output = projectCompact(response, envelope, manifest, options.format, budget);
-  if (measureOutput(output) > budget) {
-    envelope = compactEnvelope(response.envelope, manifest, failure, spill, true);
-    output = projectCompact(response, envelope, manifest, options.format, budget);
+  // Optional parts leave in this order while required protocol does not fit: success
+  // issues and repeated secondary detail, then the hint, then the primary message.
+  const envelopes = rungs.map(rung => compactEnvelope(response.envelope, manifest, failure, spill, rung, diagnosticOverflow));
+  if (sections) {
+    // A failure always keeps the detail that fits. A success keeps a head (a tail for an
+    // outcome command) when its overflow was not planned: no --out, no binary result and
+    // no selected artifact-eligible level.
+    const excerpt = !response.envelope.ok || !options.artifactLevel && options.out === undefined && !response.binary;
+    const text = { response, manifest, budget, excerpt, failure,
+      body: excerpt ? sections.body : [], end: response.envelope.ok && response.presentation === "outcome" ? "tail" as const : "head" as const,
+      limit: response.envelope.ok ? { bytes: Infinity, lines: Infinity } : limit };
+    for (const envelope of envelopes) for (const compactReferences of [false, true]) {
+      const output = composeText({ ...text, envelope, compactReferences });
+      if (measureOutput(output) <= budget) return done(output, envelope);
+    }
+    // JSON is also a lossless emergency text representation when prose escaping
+    // expands Unicode separators beyond the reservation. Route by classification.
+    const envelope = envelopes.at(-1)!;
+    return done(textOutput(envelope.ok, [JSON.stringify(envelope)], exitCodeOf(envelope)), envelope);
   }
-  if (measureOutput(output) > budget && !envelope.ok) {
-    // Diagnostic prose is optional detail. Keep the primary code/class/rationale
-    // and every secondary code when all protocol groups fill their reservation.
-    envelope = decodeWireEnvelope({ ...envelope, error: { ...envelope.error, message: "Primary diagnostic detail omitted." } });
-    output = projectCompact(response, envelope, manifest, options.format, budget);
+  let envelope = envelopes[0]!;
+  for (const candidate of envelopes) {
+    envelope = candidate;
+    if (measureOutput(renderResponse({ ...response, envelope, primaryText: "" }, "json")) <= budget) break;
   }
-  return finish(output, envelope);
+  return done(renderResponse({ ...response, envelope, primaryText: "" }, "json"), envelope);
 }
 
-function projectCompact(response: AssembledResponse, envelope: AnyEnvelope, manifest: ArtifactManifest | undefined,
-  format: "text" | "json", budget: Bytes): ReturnType<typeof renderResponse> {
+function linesBytes(lines: readonly string[]): number {
+  return lines.reduce((sum, line) => sum + encoder.encode(line).byteLength + 1, 0);
+}
+/** The longest run of whole lines from one end within both limits. When not even one
+ * whole line fits, a UTF-8-safe fragment of it, marked with an ellipsis on its cut side. */
+function fitLines(lines: readonly string[], end: "head" | "tail", maxBytes: number, maxLines: number): {
+  readonly kept: readonly string[]; readonly whole: number; readonly fragment: boolean; readonly omittedBytes: number;
+} {
+  const ordered = end === "head" ? lines : [...lines].reverse();
+  const kept: string[] = [];
+  let used = 0;
+  for (const line of ordered) {
+    const cost = encoder.encode(line).byteLength + 1;
+    if (kept.length >= maxLines || used + cost > maxBytes) break;
+    kept.push(line); used += cost;
+  }
+  let fragment = false;
+  const marker = "…";
+  const available = maxBytes - 1 - encoder.encode(marker).byteLength;
+  if (kept.length === 0 && ordered.length > 0 && maxLines >= 1 && available > 0) {
+    const characters = Array.from(ordered[0]!);
+    const taken: string[] = [];
+    let size = 0;
+    for (const character of end === "head" ? characters : characters.reverse()) {
+      const cost = encoder.encode(character).byteLength;
+      if (size + cost > available) break;
+      taken.push(character); size += cost;
+    }
+    if (taken.length) {
+      const portion = end === "head" ? taken.join("") : taken.reverse().join("");
+      kept.push(end === "head" ? `${portion}${marker}` : `${marker}${portion}`);
+      // The fragment keeps its line's newline; only the cut characters are omitted.
+      used = size + 1; fragment = true;
+    }
+  }
+  return { kept: end === "head" ? kept : kept.reverse(), whole: fragment ? 0 : kept.length, fragment, omittedBytes: linesBytes(lines) - used };
+}
+
+/** Every part of the source rendering a compact envelope left out, outside the body. */
+function droppedParts(input: { readonly response: AssembledResponse; readonly envelope: AnyEnvelope; readonly excerpt: boolean; readonly failure: SecondaryFailure | undefined }): string[] {
+  const { response, envelope } = input;
+  const source = response.envelope;
+  const dropped: string[] = [];
+  const sourceIssues = source.ok ? source.issues : [];
+  if (sourceIssues.length && !(envelope.ok && JSON.stringify(envelope.issues) === JSON.stringify(sourceIssues))) {
+    dropped.push(`${sourceIssues.length} issue${sourceIssues.length === 1 ? "" : "s"} omitted`);
+  }
+  if (source.hint && !envelope.hint) dropped.push("hint omitted");
+  // A binary export's file holds its bytes, not the summary text that did not fit.
+  if (!input.excerpt && response.binary && response.primaryText) dropped.push("summary omitted");
+  if (!source.ok && !envelope.ok) {
+    // Delivery appends its own failure; collapsing either list is an omission.
+    const listed = [...source.error.secondary, ...(input.failure ? [input.failure] : [])];
+    if (JSON.stringify(envelope.error.secondary) !== JSON.stringify(listed)) dropped.push("secondary failures collapsed by code");
+    if (envelope.error.message !== source.error.message) dropped.push("error message omitted");
+  }
+  return dropped;
+}
+/** One text delivery: the compact envelope's protocol frame, as much of the original
+ * body as fits, and one notice before and after the excerpt naming every omission. */
+function composeText(input: {
+  readonly response: AssembledResponse; readonly envelope: AnyEnvelope; readonly excerpt: boolean;
+  readonly failure: SecondaryFailure | undefined; readonly manifest: ArtifactManifest | undefined; readonly budget: Bytes; readonly body: readonly string[];
+  readonly end: "head" | "tail"; readonly limit: { readonly bytes: number; readonly lines: number }; readonly compactReferences: boolean;
+}): ReturnType<typeof renderResponse> {
+  const { response, envelope, manifest, body, end } = input;
+  const source = response.envelope;
+  // A failure's body already prints its issue and details lines, and a printed notice
+  // discloses what was omitted: the frame repeats neither.
+  const noticed = input.excerpt || droppedParts(input).length > 0;
+  // Issues left on a compact success are delivery's own omission markers once the source's were dropped.
+  const synthetic = envelope.ok && JSON.stringify(envelope.issues) !== JSON.stringify(source.ok ? source.issues : []);
+  const frameEnvelope = envelope.ok ? noticed && synthetic ? decodeWireEnvelope({ ...envelope, issues: [] }) : envelope
+    : source.ok && !noticed ? envelope : (() => {
+      const { issues: _issues, details: _details, ...error } = envelope.error;
+      return decodeWireEnvelope({ ...envelope, error });
+    })();
+  const frame = textSections({ ...response, envelope: frameEnvelope, primaryText: "" }, input.compactReferences);
+  const exitCode = exitCodeOf(frameEnvelope);
+  const dropped = droppedParts(input);
+  // Only a response artifact holds what text omitted; an export holds its own result.
+  const saved = manifest?.contains === "response" ? `the complete response is saved as ${manifest.format === "text" ? "text" : "JSON"} in the artifact`
+    : manifest ? "the omitted part is not saved; the artifact holds the requested export" : "the complete response could not be saved";
+  const partial = (kept: number, fragment: boolean, omitted: number, cut: boolean): string => `notice: partial output: ${[
+    ...(!cut ? [] : kept === 0 ? [`${body.length} line${body.length === 1 ? "" : "s"} omitted (${omitted} bytes)`]
+      : [`showing the ${end === "head" ? "first" : "last"} ${kept} of ${body.length} lines${fragment ? `, the ${end === "head" ? "last" : "first"} one cut` : ""} (${omitted} bytes omitted)`]),
+    ...dropped].join("; ")}; ${saved}.`;
   const spill = envelope.payload?.kind === "artifact" ? envelope.payload.spill : undefined;
   // inlineBytes measures the requested format's rendering. A JSON artifact is compact
   // JSON, so its size differs; a successful text spill saves exactly the attempted text.
-  const notice = spill ? `notice: inline ${spill.format === "json" ? "JSON" : "text"} output of ${spill.inlineBytes} bytes exceeds the ${spill.maxBytes}-byte budget; full response saved as ${manifest?.format === "text" ? "text" : "JSON"} in the artifact.\n`
-    : manifest?.reason === "diagnostics_exceeded" ? "notice: diagnostic detail exceeds the inline limit; full response in artifact.\n" : "";
-  const compact = { ...response, envelope, primaryText: manifest ? `${notice}artifact: ${JSON.stringify(manifest)}` : "" };
-  let output = renderResponse(compact, format);
-  if (format === "text" && measureOutput(output) > budget) output = renderResponse(compact, "text", true);
-  // JSON is also a lossless emergency text representation when prose escaping
-  // expands Unicode separators beyond the reservation. Route by classification.
-  if (format === "text" && measureOutput(output) > budget) {
-    const text = JSON.stringify(envelope) + "\n";
-    output = { ...output, stdout: envelope.ok ? text : "", stderr: envelope.ok ? "" : text };
+  const pointer = spill ? `notice: inline ${spill.format === "json" ? "JSON" : "text"} output of ${spill.inlineBytes} bytes exceeds the ${spill.maxBytes}-byte budget; full response saved as ${manifest?.format === "text" ? "text" : "JSON"} in the artifact.`
+    : manifest?.reason === "diagnostics_exceeded" ? "notice: diagnostic detail exceeds the inline limit; full response in artifact." : undefined;
+  const artifact = manifest ? [`artifact: ${JSON.stringify(manifest)}`] : [];
+  // The notice brackets kept lines (first on a success's stdout, after a failure's error
+  // frame) and sits beside the artifact; with no lines kept it appears once. A receipt
+  // without an excerpt keeps its pointer and adds the notice only for dropped parts.
+  const compose = (kept: readonly string[], notice: string | undefined, bracket = kept.length > 0): ReturnType<typeof renderResponse> => {
+    // A notice with nothing to bracket appears once, first, so head -1 still discloses the omission.
+    const opening = notice !== undefined ? [notice] : [];
+    const closing = !input.excerpt ? [manifest ? pointer : undefined] : notice === undefined ? [manifest ? pointer : undefined] : bracket ? [notice] : [];
+    return textOutput(frameEnvelope.ok, [...frameEnvelope.ok ? opening : [], ...frame.lead, ...frameEnvelope.ok ? [] : opening, ...kept,
+      ...frame.body, ...closing.filter((line): line is string => line !== undefined), ...artifact, ...frame.trail], exitCode);
+  };
+  // A response that fits whole needs a notice only for parts dropped elsewhere.
+  const total = linesBytes(body);
+  if (body.length <= input.limit.lines && total <= input.limit.bytes) {
+    const whole = compose(body, dropped.length ? partial(body.length, false, 0, false) : undefined);
+    if (measureOutput(whole) <= input.budget) return whole;
   }
-  return output;
+  // Size the room against the widest notice this body could need, bracketing included, so one pass suffices.
+  const room = input.budget - measureOutput(compose([], partial(body.length, true, total, body.length > 0), true));
+  const fit = fitLines(body, end, Math.max(0, Math.min(room, input.limit.bytes)), input.limit.lines);
+  const cut = fit.kept.length < body.length || fit.fragment;
+  return compose(fit.kept, cut || dropped.length ? partial(fit.kept.length, fit.fragment, fit.omittedBytes, cut) : undefined);
 }
 
 /** Only measured final streams receive delivery brands. No host/process handles. */
@@ -270,7 +409,28 @@ function bounded(output: ReturnType<typeof renderResponse>, budget: Bytes): RunR
 }
 
 type Spill = NonNullable<Extract<AnyPayload, { readonly kind: "artifact" }>["spill"]>;
-function compactEnvelope(source: AnyEnvelope, manifest?: ArtifactManifest, failure?: SecondaryFailure, spill?: Spill,
+type Rung = { readonly hint: boolean; readonly compactSecondary: boolean; readonly message: boolean };
+const rungs: readonly Rung[] = [
+  { hint: true, compactSecondary: false, message: true },
+  // One hint line goes before every issue does; the hint stays when only issues must go.
+  { hint: false, compactSecondary: false, message: true },
+  { hint: true, compactSecondary: true, message: true },
+  { hint: false, compactSecondary: true, message: true },
+  // Diagnostic prose is optional detail. Keep the primary code/class/rationale
+  // and every secondary code when all protocol groups fill their reservation.
+  { hint: false, compactSecondary: true, message: false },
+];
+function compactEnvelope(source: AnyEnvelope, manifest: ArtifactManifest | undefined, failure: SecondaryFailure | undefined, spill: Spill | undefined,
+  rung: Rung, compactDiagnostics = false): AnyEnvelope {
+  const envelope = compactProtocol(source, manifest, failure, spill, rung.compactSecondary, compactDiagnostics);
+  // A hint stays while it fits, unless delivery itself failed a successful response.
+  const hinted = rung.hint && source.hint && !envelope.instruction && source.ok === envelope.ok ? decodeWireEnvelope({ ...envelope, hint: source.hint }) : envelope;
+  if (rung.message || hinted.ok) return hinted;
+  // The replaced message itself discloses the omission, so the separate omission issue goes too.
+  const { issues: _issues, ...error } = hinted.error;
+  return decodeWireEnvelope({ ...hinted, error: { ...error, message: "Primary diagnostic detail omitted." } });
+}
+function compactProtocol(source: AnyEnvelope, manifest?: ArtifactManifest, failure?: SecondaryFailure, spill?: Spill,
   compactSecondary = false, compactDiagnostics = false): AnyEnvelope {
   const { payload: _payload, hint: _hint, ...protocol } = source;
   const payload = manifest ? { kind: "artifact", artifact: manifest, summary: { omitted: true }, ...(spill ? { spill } : {}) }

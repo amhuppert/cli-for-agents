@@ -266,14 +266,32 @@ test("offline routes and unknown paths resolve without lazy acquisition", () => 
 
 test("a malformed route token gets the unknown-path explanation listing the hub's commands", () => {
   const x = parseFixture();
-  for (const [tokens, hub, commands] of [
-    [["items list"], "tool", "doctor, items"], [["items list", "--help"], "tool", "doctor, items"],
-    [["items", "List"], "tool items", "items list"], [["items", "missing"], "tool items", "items list"],
+  for (const [tokens, token, hub, commands] of [
+    [["items list"], "items list", "tool", "doctor, items"], [["items list", "--help"], "items list", "tool", "doctor, items"],
+    [["items", "List"], "List", "tool items", "items list"], [["items", "missing"], "missing", "tool items", "items list"],
   ]) {
     const resolved = x.parse(tokens);
     assert.equal(resolved.kind, "invalid", JSON.stringify(tokens));
-    assert.deepEqual(resolved.issues, [{ code: "invalid_value", message: `Unknown command path. Use ${hub} --help. Commands: ${commands}.` }], JSON.stringify(tokens));
+    // The unmatched token is echoed, quoted, so one argv token holding a space shows as one token.
+    assert.deepEqual(resolved.issues, [{ code: "invalid_value", message: `Unknown command path "${token}". Use ${hub} --help. Commands: ${commands}.` }], JSON.stringify(tokens));
   }
+});
+test("the echoed unknown token is escaped and cut, and never costs the command list", async () => {
+  const x = parseFixture();
+  const long = x.parse(["s".repeat(200)]);
+  assert.equal(long.issues[0].message, `Unknown command path "${"s".repeat(64)}…". Use tool --help. Commands: doctor, items.`);
+  const controlled = x.parse(["st\u007fat\u0085"]);
+  assert.equal(controlled.issues[0].message, 'Unknown command path "st\\u007fat\\u0085". Use tool --help. Commands: doctor, items.');
+  // An inventory that nearly fills the message limit moves to its own issue beside the echoed token.
+  const crowded = fixture();
+  const names = Array.from({ length: 28 }, (_, index) => `command-${String(index).padStart(2, "0")}-name`);
+  const cli = createCli({ ...crowded.options, commands: [crowded.doctor, ...names.map(name => crowded.command(name))] });
+  const { runCli } = await import("cli-for-agents/runtime");
+  const { createTestHost } = await import("cli-for-agents/testing");
+  const result = await runCli(cli, { argv: ["stat", "--json"], env: {}, host: createTestHost(), signal: new AbortController().signal });
+  const issues = JSON.parse(result.stdout).error.issues.map(issue => issue.message);
+  assert.equal(issues[0], 'Unknown command path "stat". Use tool --help.');
+  assert.ok(issues[1].startsWith("Commands: command-00-name, ") && issues[1].endsWith("doctor."), issues[1]);
 });
 
 test("explicit format metadata describes exactly one valid format flag in every resolution", () => {
@@ -610,5 +628,27 @@ test("detached passthrough arguments cannot become flags, offline options or del
   for (const args of [[], ["two words"], ["-3"], ["-"]]) {
     const ref = { path: "items list", effects: "read", args, flags: { mode: 3 }, passthrough: ["--mode=4", "--", ""] };
     assert.deepEqual(rebindInvocation(cliRegistry(x.cli), ref), ref);
+  }
+});
+
+test("a crowded registry keeps the echoed token and every command across bounded issues", async () => {
+  const crowded = fixture();
+  const names = Array.from({ length: 32 }, (_, index) => `command-${String(index).padStart(2, "0")}-name`);
+  const cli = createCli({ ...crowded.options, commands: [crowded.doctor, ...names.map(name => crowded.command(name))] });
+  const { runCli } = await import("cli-for-agents/runtime");
+  const { createTestHost } = await import("cli-for-agents/testing");
+  const result = await runCli(cli, { argv: ["stat", "--json"], env: {}, host: createTestHost(), signal: new AbortController().signal });
+  const issues = JSON.parse(result.stdout).error.issues.map(issue => issue.message);
+  assert.equal(issues[0], 'Unknown command path "stat". Use tool --help.');
+  const listed = issues.slice(1).join(" ");
+  for (const name of [...names, "doctor"]) assert.ok(listed.includes(name), name);
+  for (const message of issues) assert.ok(Buffer.byteLength(JSON.stringify(message)) <= 512);
+});
+test("--out on a root offline route says the route prints no result to save", async () => {
+  const x = parseFixture();
+  for (const tokens of [["--version", "--out=x"], ["--help", "--out=x"], ["exit-codes", "--out=x"]]) {
+    const resolved = x.parse(tokens);
+    assert.equal(resolved.kind, "invalid");
+    assert.match(resolved.issues[0].message, /--out is not accepted here: only a command's result can be saved\. Put --out after the complete command path, or remove it for help, version and exit-codes\./, JSON.stringify(tokens));
   }
 });

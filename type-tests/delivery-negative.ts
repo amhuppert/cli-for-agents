@@ -58,3 +58,14 @@ assembleResponse(execution, { host: resolved.host });
 declare const instructionValue: Instruction;
 // @ts-expect-error Conflict entries must retain competing provenance, not only text/owner instructions.
 accepts<GuidanceConflict>({ instructions: [instructionValue, instructionValue] });
+import type { CommandSpec } from "cli-for-agents";
+declare const readSpec: Extract<CommandSpec, { readonly effects: "read" }>;
+// @ts-expect-error A failure detail limit is a checked byte count, not a bare number.
+accepts<CommandSpec>({ ...readSpec, failureDetail: { maxBytes: 4096 } });
+// @ts-expect-error The failure detail limit states bytes only.
+accepts<CommandSpec>({ ...readSpec, failureDetail: { maxBytes: bytes(4096), maxLines: 10 } });
+import type { SpillSink } from "cli-for-agents/runtime";
+// @ts-expect-error A spill sink is a function the runtime calls, not a destination name.
+accepts<SpillSink>("log");
+// @ts-expect-error A spill event's sizes are measured by delivery, not supplied as text.
+accepts<Parameters<SpillSink>[0]>({ type: "output.spill", commandPath: "run show", format: "text", inlineBytes: "40000", maxBytes: 32768 });

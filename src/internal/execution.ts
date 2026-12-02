@@ -8,7 +8,7 @@ import type { Sha256 } from "../values.js";
 import { checkedSha256 } from "../values.js";
 import type { Brand } from "./brand.js";
 import { commandData, commandErrors } from "./declarations.js";
-import { executableRecord, primaryRenderer, selectRunner } from "./runner-modules.js";
+import { executableRecord, previewRenderer, primaryRenderer, selectRunner } from "./runner-modules.js";
 import { checkedResult, checkedWrite, observeWrite, checkedPreparation } from "./execution-reports.js";
 import { assertFields, contractCheck, ContractError, frozenJson, thrownName } from "./validation.js";
 import type { AnyResult, OperationEffect, KernelCode } from "../results.js";
@@ -176,6 +176,7 @@ export async function execute<Contexts, D extends ErrorDefinitions, G extends Re
   let operation = initial;
   let result: AnyResult;
   let render = () => "";
+  let checkText: (() => string) | undefined;
   try {
     request.signal.throwIfAborted();
     const ctx = Object.freeze({ command: invocation.command, errors, args: local.input.args, flags: local.input.flags,
@@ -193,10 +194,12 @@ export async function execute<Contexts, D extends ErrorDefinitions, G extends Re
       if (!preparation.ok) returned = preparation;
       else if (invocation.validation) {
         // The twin reports only framework-owned facts, the preview, and check guidance.
-        // Its verdict is the final line: callers trim a check to that line, and the data above is JSON.
+        // Its verdict is the final line: callers trim a check to that line.
         const { ok: _ok, value: _opaque, preview, ...guidance } = preparation;
         returned = { ok: true, data: { valid: true, payloadHash: local.input.payloadHash,
           ...("preview" in preparation ? { preview } : {}) }, outcome: { state: "valid" }, ...guidance };
+        // The twin's text is its preview summary; the hash and validity stay in JSON and the verdict.
+        checkText = previewRenderer(local.input.module["previewText"], "preview" in preparation ? { value: preview as JsonValue } : undefined);
       } else {
         request.signal.throwIfAborted();
         const hash = contractCheck(() => checkedSha256(local.input.payloadHash));
@@ -215,7 +218,7 @@ export async function execute<Contexts, D extends ErrorDefinitions, G extends Re
         result = checkedWrite(report, operation, errors, spec.output === "binary");
       } else result = checkedResult(returned, errors, spec.output === "binary");
       const data: JsonValue | undefined = result.ok && result.binary ? result.binary.summary : result.data;
-      render = primaryRenderer(run, data);
+      render = checkText && result.ok ? checkText : primaryRenderer(run, data);
     } catch (error) { result = caught("KERNEL_CONTRACT", error); }
   } catch (error) {
     // A refusal from this library's own constructors is a program defect, not a lost

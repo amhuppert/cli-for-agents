@@ -63,7 +63,7 @@ import { defineSteering, evaluateGuidance } from "cli-for-agents/guidance";
 const identity = { "~standard": { version: 1, vendor: "fixture", validate: value => ({ value }) } };
 const inputText = '{"items":[1,2]}';
 const payloadHash = createHash("sha256").update(inputText).digest("hex");
-function previewFixture({ prepare, args = [], flags = {}, globals = {}, passthrough, example = {}, rules } = {}) {
+function previewFixture({ prepare, args = [], flags = {}, globals = {}, passthrough, example = {}, rules, previewText } = {}) {
   const state = { prepared: 0, commits: 0, values: [], committed: [], inputs: [] };
   const family = commandsFor()({ errors: defineErrors({ REFUSED: { exitClass: "failed", description: "Admission refused" } }), globalFlags: globals });
   const read = family.defineCommand({ path: "status", summary: "Read status", description: "Inspect current state", requires: "none", effects: "read", args: [], flags: {} }, { examples: [{ why: "Read current state" }], handler: async () => ({ default: { run: async () => ({ ok: true, data: {} }) } }) });
@@ -78,6 +78,7 @@ function previewFixture({ prepare, args = [], flags = {}, globals = {}, passthro
         return prepare ? prepare({ input, value, read, family }) : { ok: true, value, preview: { records: input.payload.items.length, planned: ["insert"] } };
       },
       commit: async ({ prepared }) => { state.commits++; state.committed.push(prepared); return { effect: "applied", recovery: recoveryFacts([{ kind: "save", id: "s1" }]), result: { ok: true, data: { saved: true } } }; },
+      ...(previewText ? { previewText: preview => { state.rendered = (state.rendered ?? 0) + 1; return previewText(preview); } } : {}),
     }) }),
   });
   const guidance = rules ? { guidance: { load: async () => ({ default: async ({ command }) => evaluateGuidance({ command, state: {}, rules: rules({ write, read }), eventSink: () => {} }) }), conflictSink: () => {} } } : {};
@@ -96,9 +97,40 @@ test("validation twin returns a JSON preview beside the payload hash in JSON and
   assert.doesNotMatch(result.stdout, /opaque-handle/);
   const text = await x.run(["save-check", "--file", "/input.json"]);
   assert.equal(text.exitCode, 0);
-  assert.ok(text.stdout.startsWith(JSON.stringify({ valid: true, payloadHash, preview: { records: 2, planned: ["insert"] } }, null, 2) + "\n"), text.stdout);
+  // Text is text: a small preview without a renderer is one compact line, then the hint and verdict.
+  assert.deepEqual(text.stdout.trimEnd().split("\n"), ['preview: {"records":2,"planned":["insert"]}',
+    "hint: Apply the validated payload: tool save --file=/input.json", "outcome: success; effect: read; state: valid"]);
   assert.doesNotMatch(text.stdout, /opaque-handle/);
   assert.equal(x.state.commits, 0);
+});
+// LIB-5: a check's text output is text; --json keeps the structured preview.
+test("a check prints its preview through previewText, then its hint and verdict", async () => {
+  const x = previewFixture({ previewText: preview => `${preview.records} records; planned: ${preview.planned.join(", ")}` });
+  const text = await x.run(["save-check", "--file", "/input.json"]);
+  assert.deepEqual(text.stdout.trimEnd().split("\n"), ["2 records; planned: insert",
+    "hint: Apply the validated payload: tool save --file=/input.json", "outcome: success; effect: read; state: valid"]);
+  assert.deepEqual((await x.json(["save-check", "--file", "/input.json"])).wire.payload.data, { valid: true, payloadHash, preview: { records: 2, planned: ["insert"] } });
+});
+test("without previewText a large preview is named with its size instead of printed", async () => {
+  const seats = Array.from({ length: 195 }, (_, index) => ({ seat: index, backend: "claude", model: "fable", effort: "xhigh" }));
+  const x = previewFixture({ prepare: ({ value }) => ({ ok: true, value, preview: { seats } }) });
+  const text = await x.run(["save-check", "--file", "/input.json"]);
+  const lines = text.stdout.trimEnd().split("\n");
+  assert.equal(lines.length, 3);
+  assert.equal(lines[0], `preview: ${Buffer.byteLength(JSON.stringify({ seats }))} bytes of JSON not shown as text; add --json to read it.`);
+  assert.match(lines.at(-1), /^outcome: success; effect: read; state: valid$/);
+});
+test("a check with no preview prints only its guidance and verdict", async () => {
+  const x = previewFixture({ prepare: ({ value }) => ({ ok: true, value }) });
+  const text = await x.run(["save-check", "--file", "/input.json"]);
+  assert.deepEqual(text.stdout.trimEnd().split("\n"), ["hint: Apply the validated payload: tool save --file=/input.json", "outcome: success; effect: read; state: valid"]);
+});
+test("previewText renders only the check, never the write", async () => {
+  const x = previewFixture({ previewText: preview => `${preview.records} records` });
+  assert.equal((await x.run(["save", "--file", "/input.json"])).exitCode, 0);
+  assert.equal(x.state.rendered, undefined);
+  await x.run(["save-check", "--file", "/input.json"]);
+  assert.equal(x.state.rendered, 1);
 });
 for (const preview of [null, 0, "text", [1, "two"]]) test(`any JSON preview value is retained: ${JSON.stringify(preview)}`, async () => {
   const x = previewFixture({ prepare: ({ value }) => ({ ok: true, value, preview }) });
@@ -249,4 +281,17 @@ test("preparation and rule hints override the generated write hint; instruction 
   assert.equal(wire.error.code, "KERNEL_GUIDANCE");
   assert.equal(wire.hint, undefined);
   assert.equal(conflicted.state.commits, 0);
+});
+
+test("the default preview line escapes every character text output rejects and reports the JSON size", async () => {
+  for (const value of ["a\u0085b", "a\u007fb", "a\u2028b"]) {
+    const x = previewFixture({ prepare: ({ value: opaque }) => ({ ok: true, value: opaque, preview: { value } }) });
+    const text = await x.run(["save-check", "--file", "/input.json"]);
+    assert.equal(text.exitCode, 0, text.stderr);
+    assert.equal(text.stdout.split("\n")[0], `preview: {"value":"a\\u${value.charCodeAt(1).toString(16).padStart(4, "0")}b"}`);
+  }
+  const large = { note: "\u2028".repeat(170) };
+  const x = previewFixture({ prepare: ({ value }) => ({ ok: true, value, preview: large }) });
+  const text = await x.run(["save-check", "--file", "/input.json"]);
+  assert.equal(text.stdout.split("\n")[0], `preview: ${Buffer.byteLength(JSON.stringify(large))} bytes of JSON not shown as text; add --json to read it.`);
 });

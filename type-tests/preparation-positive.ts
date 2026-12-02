@@ -22,6 +22,8 @@ family.defineCommand(previewSpec, { examples: [{ file: "input.json", why: "Save"
   decode: { "~standard": { version: 1, vendor: "fixture", validate: value => ({ value: value as { readonly items: readonly number[] } }) } },
   prepare: async ({ payload }) => ({ ok: true, value: new Map([["items", payload.items.length]]), preview: { records: payload.items.length, planned: ["insert"] } }),
   commit: async ({ prepared }) => ({ effect: "applied", recovery: recoveryFacts([{ kind: "save", id: String(prepared.value.get("items")) }]), result: { ok: true, data: {} } }),
+  // The check's text summarizes the typed preview.
+  previewText: preview => `${preview.records} records; planned: ${preview.planned.join(", ")}`,
 }) }) });
 family.defineCommand({ ...previewSpec, path: "store", payload: { maxBytes: bytes(64), validatePath: "store-check", examples: [{ payload: {}, why: "Example payload" }] } }, { examples: [{ file: "input.json", why: "Store" }], handler: async () => ({ default: mutation({
   decode: { "~standard": { version: 1, vendor: "fixture", validate: value => ({ value }) } },

@@ -7,7 +7,7 @@ import type { AnyEnvelope, CompactRecovery, Issue, SecondaryFailure, ResponseErr
 import { decodeWireEnvelope, kernelError, protocolLimits } from "../results.js";
 import type { JsonValue } from "../values.js";
 import type { Brand } from "./brand.js";
-import { assertFields, assertInvocation, assertRecord, assertSerializedLimit, assertText, frozenJson } from "./validation.js";
+import { assertFields, assertInvocation, assertRecord, assertSerializedLimit, assertText, frozenJson, neutralizeReservedLabels } from "./validation.js";
 import { referenceTokens, renderReference } from "./invocations.js";
 
 export type ArbitrationInput = {
@@ -205,38 +205,61 @@ export async function assembleResponse(execution: ExecutionResult, options: {
 export function renderResponse(response: AssembledResponse, format: "text" | "json", compactReferences = false): {
   readonly stdout: string; readonly stderr: string; readonly exitCode: import("../results.js").ExitCode;
 } {
-  const { envelope, executable } = response;
-  const exitCode = envelope.ok ? 0 : ({ failed: 1, usage: 2, connection: 3, version: 4 } as const)[envelope.error.exitClass];
+  const { envelope } = response;
+  const exitCode = exitCodeOf(envelope);
   if (format === "json") return { stdout: `${JSON.stringify(envelope)}\n`, stderr: "", exitCode };
-  const lines: string[] = [];
+  const { lead, body, trail } = textSections(response, compactReferences);
+  return textOutput(envelope.ok, [...lead, ...body, ...trail], exitCode);
+}
+export function exitCodeOf(envelope: AnyEnvelope): import("../results.js").ExitCode {
+  return envelope.ok ? 0 : ({ failed: 1, usage: 2, connection: 3, version: 4 } as const)[envelope.error.exitClass];
+}
+/** Text lines on the stream their classification selects; no lines, no bytes. */
+export function textOutput(ok: boolean, lines: readonly string[], exitCode: import("../results.js").ExitCode): {
+  readonly stdout: string; readonly stderr: string; readonly exitCode: import("../results.js").ExitCode;
+} {
+  const text = lines.length ? `${lines.join("\n")}\n` : "";
+  return ok ? { stdout: text, stderr: "", exitCode } : { stdout: "", stderr: text, exitCode };
+}
+
+/** Text lines in delivery order. `body` is the only part delivery may cut: the primary
+ * text, and on a failure its issue lines and details line. `lead` is a query's leading
+ * outcome digest and a failure's error frame; `trail` holds a success's issue lines,
+ * secondary failures, reminders, hint, a final outcome line and the instruction. */
+export function textSections(response: AssembledResponse, compactReferences = false): {
+  readonly lead: readonly string[]; readonly body: readonly string[]; readonly trail: readonly string[];
+} {
+  const { envelope, executable } = response;
+  const lead: string[] = [], body: string[] = [], trail: string[] = [];
   const finalOutcome = !envelope.ok || response.presentation === "outcome";
   const verdict = outcomeLine(envelope);
-  if (!finalOutcome && envelope.outcome) lines.push(verdict);
+  if (!finalOutcome && envelope.outcome) lead.push(verdict);
   if (!envelope.ok) {
     const error = envelope.error;
     // A rationale identical to the message adds no information; JSON retains it.
-    lines.push(`error: ${error.code}: ${lineText(error.message)}`, ...(error.why === error.message ? [] : [`why: ${lineText(error.why)}`]));
+    lead.push(`error: ${error.code}: ${lineText(error.message)}`, ...(error.why === error.message ? [] : [`why: ${lineText(error.why)}`]));
     // Shell-quoted references already preserve token boundaries. Prose escaping
     // after quoting would change allowed Unicode characters inside the tokens.
     for (const [label, reference] of [["doctor", error.doctor], ["continuation", error.continuation]] as const) {
-      if (reference) lines.push(compactReferences
+      if (reference) lead.push(compactReferences
         ? `${label} argv: ${JSON.stringify(referenceTokens(reference, reference.passthrough !== undefined))}`
         : `${label}: ${renderReference(reference, executable)}`);
     }
   }
-  if (response.primaryText) lines.push(response.primaryText);
-  const issues = envelope.ok ? envelope.issues : envelope.error.issues ?? [];
-  for (const issue of issues) lines.push(`issue: ${issue.code}: ${lineText(issue.message)}${issue.path ? ` (${compactText(issue.path)})` : ""}`);
-  if (!envelope.ok) {
-    if (envelope.error.details !== undefined) lines.push(`details: ${compactText(envelope.error.details)}`);
-    for (const secondary of envelope.error.secondary) lines.push(`secondary: ${secondary.code}: ${lineText(secondary.message)}`);
+  // A primary text can hold hundreds of thousands of lines: never spread it into arguments.
+  if (response.primaryText) for (const line of response.primaryText.split("\n")) body.push(line);
+  for (const issue of envelope.ok ? envelope.issues : envelope.error.issues ?? []) {
+    (envelope.ok ? trail : body).push(`issue: ${issue.code}: ${lineText(issue.message)}${issue.path ? ` (${compactText(issue.path)})` : ""}`);
   }
-  for (const reminder of envelope.reminders) lines.push(`reminder: ${lineText(reminder)}`);
-  if (envelope.hint) lines.push(`hint: ${envelope.hint}`);
-  if (finalOutcome) lines.push(verdict);
-  if (envelope.instruction) lines.push(`instruction: ${lineText(envelope.instruction)}`);
-  const text = lines.length ? `${lines.join("\n")}\n` : "";
-  return envelope.ok ? { stdout: text, stderr: "", exitCode } : { stdout: "", stderr: text, exitCode };
+  if (!envelope.ok) {
+    if (envelope.error.details !== undefined) body.push(`details: ${compactText(envelope.error.details)}`);
+    for (const secondary of envelope.error.secondary) trail.push(`secondary: ${secondary.code}: ${lineText(secondary.message)}`);
+  }
+  for (const reminder of envelope.reminders) trail.push(`reminder: ${lineText(reminder)}`);
+  if (envelope.hint) trail.push(`hint: ${envelope.hint}`);
+  if (finalOutcome) trail.push(verdict);
+  if (envelope.instruction) trail.push(`instruction: ${lineText(envelope.instruction)}`);
+  return { lead, body, trail };
 }
 
 /** All classifications are readable without the shell's exit status. Domain state
@@ -263,9 +286,6 @@ function recoveryText(recovery: CompactRecovery): string {
 function assertPrimaryText(value: unknown): asserts value is string {
   if (typeof value !== "string" || /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(value.replaceAll("\n", "")))
     throw new TypeError("Primary text contains controls or is not text.");
-}
-function neutralizeReservedLabels(value: string): string {
-  return value.replace(/(^|\n)(?=\s*(?:outcome|hint|reminder|instruction|error|issue|why|doctor(?: argv)?|continuation(?: argv)?|secondary|effect|recovery|details|notice|artifact):)/gi, "$1| ");
 }
 
 /** Escape prose/JSON display fields only; never rewrite a shell invocation. */

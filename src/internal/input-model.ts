@@ -15,6 +15,10 @@ export class InputValidationError extends TypeError {
     this.issue = Object.freeze({ code: "invalid_value", message: this.message, path: Object.freeze([...path]) });
   }
 }
+/** A refusal whose explanation needs more than one bounded issue. */
+export class UsageIssuesError extends TypeError {
+  constructor(readonly issues: readonly [Issue, ...Issue[]]) { super(issues[0].message); }
+}
 export function isName(token: string): boolean {
   return /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(token);
 }
@@ -214,10 +218,47 @@ export function inputModel(spec: CommandSpec, globals: Readonly<Record<string, F
     add("file", { description: "Read structured payload from a file or stdin (-).", value: { kind: "file", maxBytes: spec.payload.maxBytes }, required: text === undefined }, "payload");
   }
   for (const name of ["help", "json", "version"] as const) add(name, { description: `${name} output.`, value: { kind: "boolean" } }, "framework");
-  if (spec.output !== undefined || Object.values(spec.levels ?? {}).some(l => l.output === "artifact-eligible")) add("out", { description: "Write artifact to this output destination. Relative paths resolve inside the artifact directory, which is created when needed; absolute paths must stay inside it. The destination's parent directory must exist. Existing files are reused only when their bytes are identical; they are never overwritten.", value: { kind: "output-path" } }, "framework");
+  // Every read can save its JSON data; a payload write's check is a read; an export saves its result.
+  if (spec.effects === "read" || spec.payload !== undefined || spec.output !== undefined) {
+    add("out", { description: outDescription(spec, selectors), value: { kind: "output-path" } }, "framework");
+  }
   return Object.freeze({ spec, flags: Object.freeze(entries), selectors: Object.freeze(selectors) });
 }
 
+/** A selection whose large result is planned: the command declares `output`, or the
+ * selected level is artifact-eligible. Only such a selection saves its text with --out. */
+export function artifactEligible(spec: CommandSpec, level: string | undefined): boolean {
+  return spec.output !== undefined || level !== undefined && spec.levels?.[level]?.output === "artifact-eligible";
+}
+/** The flag spelling that selects each artifact-eligible level, for help and refusals. */
+function eligibleSelections(spec: CommandSpec, selectors: Readonly<Record<string, readonly string[]>>): string[] {
+  return Object.entries(spec.levels ?? {}).filter(([, level]) => level.output === "artifact-eligible")
+    .map(([level]) => (selectors[level] ?? [level]).map(name => `--${name}`).join(" "));
+}
+const outDestination = " Relative paths resolve inside the artifact directory, which is created when needed; absolute paths must stay inside it. The parent directory must exist. An existing file there is replaced.";
+/** A validation twin's --out: an ordinary read that saves its JSON data. */
+export const checkOutDescription = `With --json, save the JSON data to this file instead of printing it. Text output is not saved.${outDestination}`;
+function outDescription(spec: CommandSpec, selectors: Readonly<Record<string, readonly string[]>>): string {
+  const destination = outDestination;
+  // A payload write's check shares this flag: name what each saves.
+  const check = spec.effects === "write" && spec.payload ? ` Its check ${JSON.stringify(spec.payload.validatePath)} saves its JSON data with --json.` : "";
+  if (spec.output === "binary") return `Save the exported bytes to this file.${check}${destination}`;
+  if (spec.output === "artifact-eligible") return `Save the result to this file instead of printing it: its text rendering, or its JSON data with --json.${check}${destination}`;
+  if (spec.effects === "write") return `Only the check ${JSON.stringify(spec.payload?.validatePath)} accepts --out, with --json: it saves the check's JSON data to this file.${destination}`;
+  const eligible = eligibleSelections(spec, selectors);
+  return `With --json, save the JSON data to this file instead of printing it. ${eligible.length ? `Text is saved only with ${eligible.join(" or ")}.` : "Text output is not saved."}${destination}`;
+}
+function outRefusal(model: InputModel, validation: boolean): string {
+  const spec = model.spec;
+  if (spec.effects === "write" && !validation) return `--out is not accepted by ${JSON.stringify(spec.path)}: a write prints its receipt so its outcome is never only in a file.${spec.payload ? ` Its check ${JSON.stringify(spec.payload.validatePath)} accepts --json --out <path>.` : ""}`;
+  const path = validation && spec.payload?.validatePath !== undefined ? spec.payload.validatePath : spec.path;
+  const eligible = eligibleSelections(spec, model.selectors);
+  const head = `--out on ${JSON.stringify(path)} saves JSON data: its text output is bounded and printed inline. Add --json`;
+  const named = `${head}${eligible.length ? `, or select ${eligible.join(" or ")} to save that level's text` : ""}.`;
+  // The --json recovery always survives: too many alternatives to name point at help instead.
+  return new TextEncoder().encode(JSON.stringify(named)).byteLength <= protocolLimits.diagnosticSummary ? named
+    : `${head}, or select an artifact-eligible level (see --help) to save its text.`;
+}
 export type InputSource = { readonly kind: "argument" | "flag" | "global" | "payload"; readonly name: string; readonly path: string; readonly maxBytes: Bytes };
 export type CheckedInput = {
   readonly args: Readonly<Record<string, string | number | boolean | readonly (string | number | boolean)[]>>;
@@ -228,8 +269,10 @@ export type CheckedInput = {
   readonly file?: string; readonly payloadText?: string; readonly level?: string; readonly out?: string; readonly passthrough?: readonly string[];
 };
 
+/** The route facts --out acceptance needs: the observed format, and whether the leaf is a validation twin. */
+export type CallerRoute = { readonly json: boolean; readonly validation: boolean };
 /** Checks caller/example records without reading a selected source or environment. */
-export function checkCaller(model: InputModel, caller: object, suggestion: boolean): CheckedInput {
+export function checkCaller(model: InputModel, caller: object, suggestion: boolean, route: CallerRoute = { json: false, validation: false }): CheckedInput {
   const input = frozenJson(caller); assertRecord(input);
   assertFields(input, [], ["args", "flags", "file", "level", "out", "passthrough"]);
   const suppliedArgs = Object.hasOwn(input, "args") ? input["args"] : {}; const suppliedFlags = Object.hasOwn(input, "flags") ? input["flags"] : {};
@@ -309,7 +352,11 @@ export function checkCaller(model: InputModel, caller: object, suggestion: boole
     extra.level = input["level"];
   }
   if (input["out"] !== undefined) {
-    if (model.spec.output === undefined && (extra.level === undefined || model.spec.levels?.[extra.level]?.output !== "artifact-eligible")) throw new TypeError("Output path requires artifact-eligible selection.");
+    // Any read saves its JSON data; only a planned large selection saves its text.
+    const readsData = route.json && (model.spec.effects === "read" || route.validation);
+    // A check is an ordinary read: it never inherits its write's export declaration.
+    const eligible = !route.validation && artifactEligible(model.spec, extra.level);
+    if (!eligible && !readsData) throw new InputValidationError("flag --out", ["out"], outRefusal(model, route.validation));
     extra.out = scalar(model.flags["out"]!.definition.value, input["out"]) as string;
   }
   if (model.spec.passthrough) {

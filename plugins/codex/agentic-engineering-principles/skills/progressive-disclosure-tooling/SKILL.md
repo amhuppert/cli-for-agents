@@ -20,7 +20,7 @@ Help discloses instructions just as bounded query output discloses data (`query-
   - **Description:** 1–4 lines stating what the command does.
   - **Usage:** Invocation shapes.
   - **Flags:** Command-specific flags only, plus one pointer line to global flags (never repeat global flags on every leaf).
-  - **Examples (≥ 1 per leaf):** Teach failure-prone shapes—range syntax, payload file structure, required `validate`-first ordering—never bare restatements of the usage line.
+  - **Examples (≥ 1 per leaf):** Teach failure-prone shapes—range syntax, payload file structure, required `validate`-first ordering—never bare restatements of the usage line. The first example is valid for every caller the help reaches; a variant valid for one role comes second, beside its precondition. Agents copy the example over the prose around it.
   - **Domain context (optional):** ≤ 4 lines when a domain invariant matters at call time (`designed-friction`).
   - **Lateral edges:** Related sibling commands with one-line descriptions.
   - **Outbound skill edges:** `"load <skill> when <trigger>"` pointers to deeper reference docs.

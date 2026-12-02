@@ -129,12 +129,58 @@ test('a command whose own output is artifact-eligible accepts --out without a le
   assert.equal(wire(result).payload.artifact.contains, 'data');
   assert.deepEqual(JSON.parse(new TextDecoder().decode(json.host.filesSnapshot()['/artifacts/notes.json'])), { title: 'Notes' });
 });
-test('a command that declares no artifact output still refuses --out', async () => {
+// LIB-4: --out works for any JSON read and explains each refusal.
+test('a bounded read saves its JSON data with --json --out and refuses text --out naming --json', async () => {
   const x = fixture();
-  const result = await run(x, ['inspect', '--out', 'notes.md', '--json']);
-  assert.equal(result.exitCode, 2);
-  assert.equal(wire(result).error.code, 'KERNEL_USAGE');
+  const text = await run(x, ['inspect', '--out', 'notes.md']);
+  assert.equal(text.exitCode, 2);
+  assert.match(text.stderr, /--out on "inspect" saves JSON data: its text output is bounded and printed inline\. Add --json/);
   assert.deepEqual(x.events, []);
+  const json = await run(x, ['inspect', '--out', 'notes.json', '--json']);
+  assert.equal(json.exitCode, 0, json.stdout);
+  assert.equal(wire(json).payload.artifact.contains, 'data');
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(x.host.filesSnapshot()['/artifacts/notes.json'])), { value: 42 });
+});
+test('a second --json --out export to the same name replaces the first', async () => {
+  let value = 1;
+  const x = fixture({ run: () => ({ ok: true, data: { value: value++ } }) });
+  for (const expected of [1, 2]) {
+    const result = await run(x, ['inspect', '--json', '--out=export.json']);
+    assert.equal(result.exitCode, 0, result.stdout);
+    assert.deepEqual(JSON.parse(new TextDecoder().decode(x.host.filesSnapshot()['/artifacts/export.json'])), { value: expected });
+  }
+});
+test('--json --out has one shape for a small and an over-budget result', async () => {
+  for (const size of [1, 40000]) {
+    const x = fixture({ run: () => ({ ok: true, data: { body: 'x'.repeat(size) } }) });
+    const result = await runForTest(x.cli, ['inspect', '--json', '--out', 'data.json'], { host: x.host, format: 'json' });
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.envelope.payload.kind, 'artifact');
+    assert.equal(result.envelope.payload.artifact.contains, 'data');
+    assert.equal(Object.hasOwn(result.envelope.payload, 'spill'), false);
+    assert.ok(!result.events.some(event => event.type === 'output.spill'));
+    assert.equal(JSON.parse(new TextDecoder().decode(x.host.filesSnapshot()['/artifacts/data.json'])).body.length, size);
+  }
+});
+test('a failed read with data saves that data with --json --out', async () => {
+  const x = fixture({ run: ({ ctx }) => ({ ok: false, error: x.errors.error('REFUSED', { message: 'Two tests failed' }), data: { failures: ['a', 'b'] } }) });
+  const result = await run(x, ['inspect', '--json', '--out', 'failures.json']);
+  assert.equal(result.exitCode, 1);
+  assert.equal(wire(result).payload.artifact.contains, 'data');
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(x.host.filesSnapshot()['/artifacts/failures.json'])), { failures: ['a', 'b'] });
+});
+test('--out is refused with --help, which prints offline text rather than a result', async () => {
+  const x = fixture();
+  const result = await run(x, ['inspect', '--help', '--json', '--out', 'help.json']);
+  assert.equal(result.exitCode, 2);
+  assert.match(wire(result).error.issues[0].message, /--out is not accepted with --help/);
+  assert.equal(x.host.filesSnapshot()['/artifacts/help.json'], undefined);
+});
+test('runForTest in JSON format accepts --out on a default read without spelling --json', async () => {
+  const x = fixture();
+  const result = await runForTest(x.cli, ['inspect', '--out', 'data.json'], { host: x.host, format: 'json' });
+  assert.equal(result.exitCode, 0, result.stdout);
+  assert.equal(result.envelope.payload.artifact.contains, 'data');
 });
 test('omitted host uses Node capabilities without process output', async () => {
   let observed = false;
@@ -714,4 +760,173 @@ test('dynamic policy is never resolved for offline help', async () => {
   assert.deepEqual(value.payload.data, { omitted: true });
   assert.equal(resolved, 0);
   assert.deepEqual(artifactWork(x.host.calls), []);
+});
+
+// LIB-3: the caller's actual selection decides whether an overflow keeps an excerpt.
+test('a default level overflows with an excerpt; a selected artifact-eligible level with the manifest only', async () => {
+  const rows = Array.from({ length: 1000 }, (_, index) => `row ${index} ${'é'.repeat(10)}`);
+  const level = async () => ({ ok: true, data: { rows } });
+  const load = () => ({ default: { run: runner({ run: level, text: data => data.rows.join('\n') }), levels: { full: runner({ run: level, text: data => data.rows.join('\n') }) } } });
+  for (const spec of [{ levels: { full: { output: 'artifact-eligible' } } }, { output: 'artifact-eligible', levels: { full: { output: 'artifact-eligible' } } }]) {
+    const x = fixture({ spec, load });
+    const bare = await run(x, ['inspect']);
+    assert.equal(bare.exitCode, 0, bare.stderr);
+    assert.match(bare.stdout.split('\n')[0], /^notice: partial output: showing the first \d+ of 1000 lines/);
+    assert.match(bare.stdout, /^row 0 /m, 'a bare invocation keeps its head, even when the command declares artifact-eligible output');
+    const full = await run(x, ['inspect', '--full']);
+    assert.doesNotMatch(full.stdout, /^row /m);
+    assert.match(full.stdout, /^notice: inline text output of \d+ bytes exceeds the 8192-byte budget/m);
+  }
+});
+
+// LIB-2: the application can record every default-level spill with its command path.
+function spillFixture(sink) {
+  const rows = Array.from({ length: 1000 }, (_, index) => `row ${index} ${'é'.repeat(10)}`);
+  const level = async () => ({ ok: true, data: { rows } });
+  const small = async () => ({ ok: true, data: { rows: ['one'] } });
+  const text = data => data.rows.join('\n');
+  const family = commandsFor()({ errors: defineErrors({}), globalFlags: {} });
+  const doctor = family.defineCommand(spec({ path: 'doctor', requires: 'none' }), { examples: [{ why: 'Diagnose' }], handler: async () => ({ default: { run: small } }) });
+  const inspect = family.defineCommand(spec({ path: 'inspect', requires: 'none', flags: { small: { description: 'Small', value: { kind: 'boolean' } } },
+    levels: { context: { output: 'bounded' }, full: { output: 'artifact-eligible' } } }), {
+    examples: [{ why: 'Inspect' }], handler: async () => ({ default: {
+      run: runner({ run: async ({ ctx }) => ctx.flags.small ? small() : level(), text }),
+      levels: { context: runner({ run: level, text }), full: runner({ run: level, text }) } } }),
+  });
+  const host = createTestHost({ directories: ['/artifacts'] });
+  const cli = createCli({ name: 'tool', version: '1', family, commands: [doctor, inspect], contexts: {}, doctor: invocation(doctor, {}),
+    output: { maxBytes: bytes(8192), artifacts: { directory: '/artifacts', forbiddenRoots: [] }, ...(sink ? { spillSink: sink } : {}) } });
+  return (argv, signal = new AbortController().signal) => runCli(cli, { argv, env: {}, host, signal });
+}
+test('a slow spill sink cannot cancel the response it reports', async () => {
+  const run = spillFixture(() => new Promise(resolve => setTimeout(resolve, 120)));
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), 60);
+  const result = await run(['inspect'], controller.signal);
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.match(result.stdout, /^artifact: /m);
+});
+test('a default-level spill reports its command path to output.spillSink', async () => {
+  const events = [];
+  const run = spillFixture(event => { events.push(event); });
+  for (const format of ['text', 'json']) {
+    events.length = 0;
+    const result = await run(['inspect', ...(format === 'json' ? ['--json'] : [])]);
+    assert.equal(result.exitCode, 0);
+    assert.equal(events.length, 1);
+    const [event] = events;
+    assert.deepEqual(Object.keys(event).sort(), ['commandPath', 'format', 'inlineBytes', 'maxBytes', 'type']);
+    assert.equal(event.type, 'output.spill');
+    assert.equal(event.commandPath, 'inspect');
+    assert.equal(event.format, format);
+    assert.equal(event.maxBytes, 8192);
+    assert.ok(event.inlineBytes > 8192);
+  }
+  events.length = 0;
+  await run(['inspect', '--context']);
+  assert.deepEqual(events.map(event => [event.commandPath, event.level]), [['inspect', 'context']], 'a bounded named level is still default-level');
+  events.length = 0;
+  for (const argv of [['inspect', '--full'], ['inspect', '--full', '--out', 'all.txt'], ['inspect', '--small'], ['inspect', '--help']]) await run(argv);
+  assert.deepEqual(events, [], 'a planned large level, an explicit export, a response that fits and help never report');
+});
+test('a spill sink that throws or rejects does not change the response', async () => {
+  const quiet = await spillFixture()(['inspect']);
+  let calls = 0;
+  for (const sink of [() => { calls++; throw new Error('sink'); }, async () => { calls++; throw new Error('sink'); }]) {
+    assert.deepEqual(await spillFixture(sink)(['inspect']), quiet);
+  }
+  assert.equal(calls, 2, 'both sinks were told');
+});
+test('createCli refuses a spill sink that is not a function', () => {
+  assert.throws(() => spillFixture('log'), TypeError);
+});
+
+// LIB-6: a page fitted by rendered bytes keeps its continuation command inline.
+import { fitPage } from 'cli-for-agents';
+import { renderInvocation } from 'cli-for-agents/runtime';
+import { runForTest } from 'cli-for-agents/testing';
+test('a page of long multi-byte rows keeps its continuation command inline', async () => {
+  const family = commandsFor()({ errors: defineErrors({}), globalFlags: {} });
+  const rows = Array.from({ length: 20 }, (_, index) => ({ id: `r${index}`, title: '😀'.repeat(300) }));
+  let list, show;
+  const render = data => [...data.items.map(row => row.elided ? `${renderInvocation(row.reveal, 'tool')} (${row.bytes} bytes)` : `${row.id} ${row.title}`),
+    ...(data.omission.truncated ? [`next: ${renderInvocation(data.omission.reveal, 'tool')}`] : [])].join('\n');
+  show = family.defineCommand(spec({ path: 'show', requires: 'none', args: [{ name: 'id', description: 'ID', value: { kind: 'string' } }] }), {
+    examples: [{ args: { id: 'r1' }, why: 'Show' }], handler: async () => ({ default: { run: async () => ({ ok: true, data: {} }) } }) });
+  list = family.defineCommand(spec({ path: 'list', requires: 'none', flags: { cursor: { description: 'Cursor', value: { kind: 'integer', min: 0 }, default: 0 } } }), {
+    examples: [{ why: 'List' }], handler: async () => ({ default: { run: runner({
+      run: async ({ ctx }) => {
+        const data = fitPage({ items: rows.slice(ctx.flags.cursor), total: { kind: 'known', count: rows.length - ctx.flags.cursor }, more: false,
+          reveal: returned => invocation(list, { flags: { cursor: ctx.flags.cursor + returned } }), detail: row => invocation(show, { args: { id: row.id } }),
+          text: render, budget: bytes(8192) });
+        return { ok: true, data, ...(data.omission.truncated ? { hint: hint(data.omission.reveal, 'Read the next page') } : {}) };
+      }, text: render }) } }) });
+  const cli = createCli({ name: 'tool', version: '1', family, commands: [list, show], contexts: {}, doctor: invocation(show, { args: { id: 'r1' } }),
+    output: { maxBytes: bytes(8192), artifacts: { directory: '/artifacts', forbiddenRoots: [] } } });
+  for (const format of ['text', 'json']) {
+    const result = await runForTest(cli, ['list'], { host: createTestHost(), format });
+    assert.equal(result.exitCode, 0);
+    assert.deepEqual(result.artifacts, [], `${format} stays inline`);
+    assert.ok(!result.events.some(event => event.type === 'output.spill'));
+    if (format === 'json') {
+      const data = result.envelope.payload.data;
+      assert.ok(data.items.length > 1 && data.items.length < 20);
+      assert.deepEqual(data.omission.reveal.flags, { cursor: data.items.length });
+    } else {
+      assert.match(result.stdout, /^next: tool list --cursor=\d+$/m);
+      assert.match(result.stdout, /^hint: Read the next page: tool list --cursor=\d+$/m);
+    }
+  }
+});
+test('a write refuses --out and names its check, which saves the preview with --json --out', async () => {
+  let commits = 0;
+  const x = fixture({ spec: { effects: 'write', payload: { maxBytes: bytes(256), validatePath: 'validate', examples: [{ payload: {}, why: 'Example payload' }] } }, example: { file: '/payload.json' }, files: { '/payload.json': '{"value":42}' },
+    load: () => ({ default: mutation({ decode: schema(value => ({ value })), prepare: async () => ({ ok: true, value: {}, preview: { records: 1 } }), commit: async () => { commits++; return { effect: 'applied', recovery: receipt, result: { ok: true, data: {} } }; } }) }) });
+  const write = await run(x, ['inspect', '--file', '/payload.json', '--json', '--out', 'w.json']);
+  assert.equal(write.exitCode, 2);
+  assert.match(wire(write).error.issues[0].message, /^--out is not accepted by "inspect": a write prints its receipt so its outcome is never only in a file\. Its check "validate" accepts --json --out <path>\.$/);
+  assert.equal(commits, 0);
+  const check = await run(x, ['validate', '--file', '/payload.json', '--json', '--out', 'preview.json']);
+  assert.equal(check.exitCode, 0, check.stdout);
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(x.host.filesSnapshot()['/artifacts/preview.json'])).preview, { records: 1 });
+});
+
+test('a text --out refusal keeps --json when there are too many eligible levels to name', async () => {
+  const levels = Object.fromEntries(Array.from({ length: 30 }, (_, index) => [`alternative-level-${index}`, { output: 'artifact-eligible' }]));
+  const handlers = Object.fromEntries(Object.keys(levels).map(name => [name, async () => ({ ok: true, data: {} })]));
+  const x = fixture({ spec: { levels }, load: () => ({ default: { run: async () => ({ ok: true, data: {} }), levels: handlers } }) });
+  const result = await run(x, ['inspect', '--out', 'x', '--json=false']);
+  assert.equal(result.exitCode, 2);
+  assert.match(result.stderr, /--out on "inspect" saves JSON data: its text output is bounded and printed inline\. Add --json/);
+});
+test('a binary mutation names what --out saves on the write, and its check is an ordinary read', async () => {
+  const { helpNode } = await import('cli-for-agents/runtime');
+  const { validationInvocation } = await import('cli-for-agents');
+  const x = fixture({ spec: { effects: 'write', output: 'binary', payload: { maxBytes: bytes(256), validatePath: 'validate', examples: [{ payload: {}, why: 'Example payload' }] } }, example: { file: '/payload.json' },
+    files: { '/payload.json': '{}' }, load: () => ({ default: mutation({ decode: schema(value => ({ value })), prepare: async () => ({ ok: true, value: {}, preview: { records: 1 } }), commit: async () => ({ effect: 'applied', recovery: receipt, result: { ok: true, data: {} } }) }) }) });
+  const write = helpNode(x.cli, 'inspect').flags.find(flag => flag.name === 'out').description;
+  assert.match(write, /exported bytes/);
+  assert.match(write, /check "validate" saves its JSON data with --json/);
+  const check = helpNode(x.cli, 'validate');
+  assert.match(check.flags.find(flag => flag.name === 'out').description, /^With --json, save the JSON data to this file instead of printing it\. Text output is not saved\./);
+  assert.equal(check.output, undefined, 'the check does not export bytes');
+  const text = await run(x, ['validate', '--file', '/payload.json', '--out', 'preview.txt']);
+  assert.equal(text.exitCode, 2);
+  assert.match(text.stderr, /--out on "validate" saves JSON data/);
+  assert.throws(() => validationInvocation(x.command, { file: '/payload.json', out: 'x.txt' }), /--out on "validate" saves JSON data/);
+});
+test('a previewText that returns a rejected promise fails the check without an unhandled rejection', async () => {
+  let unhandled = 0;
+  const listener = () => { unhandled++; };
+  process.on('unhandledRejection', listener);
+  try {
+    const x = fixture({ spec: { effects: 'write', payload: { maxBytes: bytes(256), validatePath: 'validate', examples: [{ payload: {}, why: 'Example payload' }] } }, example: { file: '/payload.json' }, files: { '/payload.json': '{}' },
+      load: () => ({ default: mutation({ decode: schema(value => ({ value })), prepare: async () => ({ ok: true, value: {}, preview: { records: 1 } }), commit: async () => ({ effect: 'applied', recovery: receipt, result: { ok: true, data: {} } }),
+        previewText: async () => { throw new Error('async-boom'); } }) }) });
+    const result = await run(x, ['validate', '--file', '/payload.json']);
+    assert.equal(result.exitCode, 1);
+    assert.match(result.stderr, /Primary rendering failed/);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(unhandled, 0);
+  } finally { process.off('unhandledRejection', listener); }
 });

@@ -15,9 +15,10 @@ Development-only esbuild 0.25.12 bundles the consumer to one executable ESM file
 with deterministic minification, Node 20 target, no source map or split chunks.
 The test compares two builds byte for byte, checks that only builtin imports remain,
 and runs a copied file without adjacent sources. The fixture's inspect and contracts
-commands use public main for bounded output. The contracts command invokes all seven
-inherited cases; the offline case targets its own registry and the other six are
-canonical runtime controls, as documented by the upstream testkit. These are not
+commands use public main for bounded output. The contracts command invokes all eight
+inherited cases; the offline case targets its own registry, `default-level-inline`
+runs its `inspect` worst case (listing `contracts` itself as unverified), and the
+other six are canonical runtime controls, as documented by the upstream testkit. These are not
 claims about downstream pilot domain/transport behavior.
 
 Lazy bindings snapshot `(await import('./handler.mjs')).default` into
@@ -79,7 +80,7 @@ CI configuration has been authored here; a hosted Actions run is not claimed.
 ## What the guards assert
 
 Package/bundle tests execute the pinned runtimes in `runtimes.json` at their exact
-absolute paths, running all seven inherited contract cases, an ordinary read, a
+absolute paths, running all eight inherited contract cases, an ordinary read, a
 shebang invocation, help, version, exit-codes and a parse refusal on each. They
 also assert that the package stays private, exposes exactly four exports and
 carries zero runtime dependencies, that every lockfile package is development-only,
@@ -87,10 +88,14 @@ and that fixture handlers reach stdout only through public `main`.
 
 ## Startup and size guards
 
-`scripts/distribution/baseline.json` holds a **size budget of 117,760 bytes**
-(115 KiB) for the single-file bundle, including the lazy inherited contract
-harness, alongside the measured source/offline module allowlist. The latest increase
-from 114,688 bytes covers a text input beside a payload file, similar-flag
+`scripts/distribution/baseline.json` holds a **size budget of 131,072 bytes**
+(128 KiB) for the single-file bundle, including the lazy inherited contract
+harness, alongside the measured source/offline module allowlist. The latest increase,
+from 117,760 bytes, covers cli-for-agents#5's bounded text excerpts on overflow,
+command-declared failure detail, the spill sink, the eighth inherited contract case,
+byte-fitted pages, `--out` on every JSON read, check preview text and the echoed
+unknown token, which brought the measured bundle to 127,006 bytes; it adds no eager
+modules. The increase before it, from 114,688 bytes, covers a text input beside a payload file, similar-flag
 suggestions on an unknown flag and the validation twin's verdict, which brought
 the measured bundle to 116,132 bytes; it adds no eager modules. The increase before
 it, from 112,640 bytes, covered outcome presentation, bounded domain state and
@@ -148,7 +153,7 @@ the allowlist check.
 `scripts/distribution/compatibility.mjs` performs 42 actual executions, not
 availability checks: seven requests against emitted ESM and against the single-file
 bundle, on each runtime pinned in `runtimes.json` (Node floor, current Node, Bun).
-Each form executes inspect, all seven inherited contract cases, root and command
+Each form executes inspect, all eight inherited contract cases, root and command
 help, version, exit-codes and a parse refusal; versions and exact argument arrays
 land in the generated report. Consumer bundle paths are scratch files removed after
 the run. Required-runtime checks reject a missing executable or a mismatched

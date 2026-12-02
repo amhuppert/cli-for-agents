@@ -1,5 +1,5 @@
 /** Isolated positive host/lifetime/help/reference and finite binary boundaries. */
-import { binaryArtifact, invocation, type AnyBinaryArtifactRequest, type AnyResult, type Result, type HandlerInput, type HelpSection, type KernelCode, runner } from "cli-for-agents";
+import { binaryArtifact, bytes, invocation, type CommandSpec, type AnyBinaryArtifactRequest, type AnyResult, type Result, type HandlerInput, type HelpSection, type KernelCode, runner } from "cli-for-agents";
 import { createCli, runCli, nodeHost, helpNode, commandReference, validateReferences, writeCommandReference, type Host, type ContextProvider, type GuidanceProvider, type ReferenceHost, type HelpNode, type ResolvedRunRequest } from "cli-for-agents/runtime";
 import { execute, type PostOperationHook, type CompletedExecution } from "../src/internal/execution.js";
 import { captureArtifactPolicy } from "../src/internal/artifacts.js";
@@ -78,3 +78,10 @@ accepts<GuidanceConflict>({ instructions: [
   { instruction: instructionValue, provenance: { kind: "handler", ownerId: "handler-policy" } },
   { instruction: instructionValue, provenance: { ...provenance, kind: "rule" } },
 ] });
+// A runner's failure output is the point of the command: it keeps more of it inline.
+accepts<CommandSpec>({ ...readSpec, path: "check", failureDetail: { maxBytes: bytes(4096) } });
+// The application can log each default-level spill with its command path.
+import type { SpillEvent, SpillSink } from "cli-for-agents/runtime";
+const sink: SpillSink = (event: SpillEvent) => { accepts<string>(event.commandPath); accepts<string | undefined>(event.level); accepts<"text" | "json">(event.format); };
+createCli({ name: "example", version: "0", family, commands: [doctor], contexts: {}, doctor: invocation(doctor, {}), output: { artifacts: { directory: "/a", forbiddenRoots: [] }, spillSink: sink } });
+createCli({ name: "example", version: "0", family, commands: [doctor], contexts: {}, doctor: invocation(doctor, {}), output: { artifacts: { directory: "/a", forbiddenRoots: [] }, spillSink: async () => {} } });

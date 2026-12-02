@@ -1,5 +1,6 @@
 import { recordTestEvent } from "./test-observation.js";
-import type { Cli, RunRequest, RunResult, PostOperationContext, ArtifactPolicySource } from "../runtime/index.js";
+import type { Cli, RunRequest, RunResult, PostOperationContext, ArtifactPolicySource, SpillEvent } from "../runtime/index.js";
+import type { Bytes } from "../values.js";
 import { nodeHost } from "../runtime/index.js";
 import type { Issue, KernelCode, SecondaryFailure } from "../results.js";
 import { checkedError, kernelErrors } from "../results.js";
@@ -60,7 +61,8 @@ export async function runProduction<Contexts>(cli: Cli<Contexts>, request: RunRe
   selection: { readonly format?: "text" | "json" } = {}): Promise<RunResult> {
   const options = cliConfiguration(cli);
   const registry = cliRegistry(cli);
-  const resolution = resolve(registry, request.argv);
+  // A selected format (runForTest) counts as the caller's --json for --out acceptance.
+  const resolution = resolve(registry, request.argv, selection.format === undefined ? {} : { json: selection.format === "json" });
   const json = selection.format !== undefined ? selection.format === "json"
     : resolution.kind === "leaf" ? resolution.invocation.json : resolution.json;
   let budget;
@@ -73,6 +75,8 @@ export async function runProduction<Contexts>(cli: Cli<Contexts>, request: RunRe
   // Offline projection runs before loading execution dependencies or acquiring a host.
   const offline = !invalidBudget && resolution.kind === "offline"
     ? await renderOffline(cli, { ...resolution, json: false }, request) : undefined;
+  if (resolution.kind === "leaf") recordTestEvent(request.signal, { type: "command.resolve", commandPath: resolution.invocation.path,
+    ...(resolution.invocation.input.level !== undefined ? { level: resolution.invocation.input.level } : {}) });
   const host = request.host ?? await nodeHost();
   if (invalidBudget) execution = usageExecution([{ code: "KERNEL_USAGE", message: "Output budget must be a safe integer of at least 8192 bytes." }]);
   else if (resolution.kind === "invalid") execution = usageExecution(resolution.issues);
@@ -124,7 +128,18 @@ export async function runProduction<Contexts>(cli: Cli<Contexts>, request: RunRe
   // an application-dependent resolver runs solely while its app is alive.
   const source = options.output.artifacts;
   const artifacts = facts?.artifacts ?? ("resolve" in source ? undefined : captureArtifactPolicy(source));
+  const leaf = resolution.kind === "leaf" ? resolution.invocation : undefined;
+  const spec = leaf?.command.spec;
+  const level = leaf?.input.level;
   return deliver(assembled, { format: json ? "json" : "text", budget, host, signal: request.signal,
     ...(artifacts ? { artifacts } : {}),
-    ...(resolution.kind === "leaf" && resolution.invocation.input.out !== undefined ? { out: resolution.invocation.input.out } : {}) });
+    ...(leaf?.input.out !== undefined ? { out: leaf.input.out } : {}),
+    ...(level !== undefined && spec?.levels?.[level]?.output === "artifact-eligible" ? { artifactLevel: true } : {}),
+    ...(spec?.failureDetail ? { failureDetailBytes: spec.failureDetail.maxBytes } : {}),
+    // Only a command or twin that ran has a path to report; help and parse refusals do not.
+    ...(leaf ? { onSpill: async (spill: { readonly format: "text" | "json"; readonly inlineBytes: Bytes; readonly maxBytes: Bytes }) => {
+      const event: SpillEvent = frozenJson({ type: "output.spill", commandPath: leaf.path, ...(level !== undefined ? { level } : {}), ...spill });
+      recordTestEvent(request.signal, event);
+      try { await options.output.spillSink?.(event); } catch { /* The application's record of a spill never changes the response. */ }
+    } } : {}) });
 }

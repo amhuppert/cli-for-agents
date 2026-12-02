@@ -17,9 +17,9 @@ will never meet. [HANDOFF](HANDOFF.md) orients the next implementer.
 | `cli-for-agents` | `commandsFor`, command/group/flow declarations, inputs/results, pages, finite binary requests and checked values |
 | `cli-for-agents/runtime` | `createCli`, `runCli`, `main`, Node host, help, reference generation/checking and envelope decoding |
 | `cli-for-agents/guidance` | Hints/instructions, rule definitions and candidate evaluation |
-| `cli-for-agents/testing` | Injectable test host, production-runtime observations and seven inherited contract cases |
+| `cli-for-agents/testing` | Injectable test host, production-runtime observations and eight inherited contract cases |
 
-The [complete inventory](docs/implementation/api-inventory.md) maps all 39
+The [complete inventory](docs/implementation/api-inventory.md) maps all 41
 functions and two constants to owners. Internal paths are private. The package
 emits ESM and declarations; consumer applications can bundle into one executable.
 

@@ -14,7 +14,7 @@ Agent documentation fails when it accumulates speculative advice or grows too la
 
 ## Part A — The earned-claim rule and lessons log
 
-Write a durable corrective rule or gotcha only after a real incident, bug, review finding, or dated/numbered audit has bitten. Speculative warnings (*"it would be good practice to…"*), imported style guides, and rules already enforced by linters or typecheckers dilute attention across every earned rule in the file. Bootstrap commands, canonical boundaries, and routing pointers from the codebase and established project decisions without waiting for a failure.
+Write a durable corrective rule or gotcha only after a real incident, bug, review finding, or dated/numbered audit has bitten. Speculative warnings (*"it would be good practice to…"*), imported style guides, and rules already enforced by linters or typecheckers dilute attention across every earned rule in the file. Bootstrap commands, canonical boundaries, and routing pointers from the codebase and established project decisions without waiting for a failure. Guidance that sets a default or a threshold cites its incident and the conditions under which it held, so a later audit can tell whether those conditions still apply.
 
 | Surface | Admission bar | Cap |
 |---|---|---|

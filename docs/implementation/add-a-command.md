@@ -160,6 +160,19 @@ Ordinary reads default to `presentation: 'query'`, with their authored outcome
 digest (if any) before the primary body. Generated validation twins already use
 outcome presentation; `prepare` can supply their domain outcome.
 
+When text output overflows, delivery keeps the frame and as many whole body lines
+as fit between two `notice: partial output:` lines: a query keeps its head, an
+outcome command its tail. A failure keeps four lines or 2,048 bytes of detail by
+default. A command whose failure output is the point, such as a test runner,
+declares how much stays inline and renders that output from the failure's data, so
+the response artifact holds every line:
+
+```ts
+family.defineCommand({ ...spec, path: 'check', effects: 'read', presentation: 'outcome',
+  failureDetail: { maxBytes: bytes(6144) } }, { ... });
+// the runner returns { ok: false, error, data: { failures } } and its text renders data.failures
+```
+
 ### Structured read
 
 The [answer-check handler](../../examples/local-workspace/answer.handler.ts) shares
@@ -218,8 +231,11 @@ return {
 ```
 
 The declaration names `claim validate`; that twin shares decoding and preparation
-and cannot call commit. It returns `{ valid: true, payloadHash, preview }`, ends
-with `outcome: …; state: valid` unless your preparation supplies an outcome, and, when
+and cannot call commit. It returns `{ valid: true, payloadHash, preview }` in JSON;
+its text is the mutation's `previewText(preview)` summary (the pilot prints
+`claim on n2 "Beta": 11 characters; 0 existing claims`), or one compact
+`preview:` line by default. It ends with `outcome: …; state: valid` unless your
+preparation supplies an outcome, and, when
 the invocation replays faithfully, the hint `Apply the validated payload: workspace
 claim apply --file=<path>`. The generated hint keeps arguments, globals and file
 paths, and is omitted for stdin, supplied secrets and passthrough tokens. A
@@ -262,13 +278,20 @@ directory yourself: when a response spills, uses `--out`, or exports binary data
 delivery refuses a directory inside a forbidden root, then creates the directory and
 its missing ancestors. A response that fits inline never touches it. Domain storage
 setup stays the application's (the example's `init` creates only `data`). `--out`
-obeys the same canonical containment and collision rules, and its own nested parent
-directory must already exist. `binaryArtifact({ bytes, mediaType, basename, summary })` always writes an
+obeys the same canonical containment, replaces an earlier export of the same name,
+and its own nested parent directory must already exist. Every read accepts
+`--json --out <name>`, which saves the JSON data; text `--out` needs one of the
+declarations below. `binaryArtifact({ bytes, mediaType, basename, summary })` always writes an
 artifact; declare `output: 'binary'`. See the [export handler](../../examples/local-workspace/export.handler.ts).
 A command whose ordinary result can be large (a transcript, a log) declares
 `output: 'artifact-eligible'` to accept `--out` without a level. Its handler changes
 nothing: delivery writes the text rendering in text mode and the data with `--json`.
-Use `page` on already-paged data with a read-only `invocation` reveal when cut.
+Use `page` on already-paged data with a read-only `invocation` reveal when cut. When
+rows are long or multi-byte, use `fitPage` instead, so the page is sized by its
+rendered bytes and keeps its continuation inline: pass the candidate rows, a
+`reveal(returned)` that continues after the kept rows, a `detail(row)` read for a row
+too large for any page, the command's own `text` renderer and the CLI's budget (see
+the [query handler](../../examples/local-workspace/query.handler.ts)).
 
 ## 4. Add guidance only where it applies
 
@@ -290,7 +313,7 @@ Add a behavior test through the public runtime and run it red/green with its exa
 registered `.test.mjs` path. `createTestHost()` needs no seeded artifact directory;
 use `createTestHost({ directories })` only for explicit empty-directory states.
 `runForTest` renders the requested `format`; a contradictory explicit `--json` flag
-throws. Reuse [consumer contract cases](consumer-testkit.md) with all seven
+throws. Reuse [consumer contract cases](consumer-testkit.md) with all eight
 domain-specific callbacks. Test required guidance and recovery through artifact
 failure, plus projection parity where custom text exists; the parity helper checks
 the field inventories you supply, so assert prose-only facts directly.

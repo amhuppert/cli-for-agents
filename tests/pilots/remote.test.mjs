@@ -129,9 +129,9 @@ test('rule stop instruction survives bundled JSON/text spill and handler conflic
   assert.equal(conflict.envelope.payload.kind, 'artifact');
 });
 
-// All seven callbacks execute this consumer's registry. Domain callbacks use the
+// All eight callbacks execute this consumer's registry. Domain callbacks use the
 // same live HTTP service as the executable; the testkit observes public runCli.
-const inheritedNames = ['offline-paths', 'schema-issue-survival', 'single-guidance-arbitration', 'unknown-totals', 'shell-safe-references', 'unicode-spill', 'operation-recovery'];
+const inheritedNames = ['offline-paths', 'schema-issue-survival', 'single-guidance-arbitration', 'unknown-totals', 'shell-safe-references', 'unicode-spill', 'operation-recovery', 'default-level-inline'];
 for (const name of inheritedNames) test(`remote inherited contract: ${name}`, async t => {
   const x = await fixture(t);
   const cli = createRemoteCli({ directory: '/artifacts' });
@@ -172,6 +172,13 @@ for (const name of inheritedNames) test(`remote inherited contract: ${name}`, as
       const expectedSpill = JSON.stringify({ ...inline.envelope, payload: { kind: 'inline', data: { ...inline.envelope.payload.data, content: x.service.state.content } } }) + '\n';
       const spilled = await run(['show', 'item-1', '--full'], injected);
       return { inline, spilled, budget: bytes(8192), expectedSpill, artifactBytes: injected.filesSnapshot()[spilled.artifacts[0]?.path] ?? new Uint8Array() };
+    },
+    // A large item body is reachable only through show --full, so the default show stays a digest.
+    'default-level-inline': async () => {
+      x.service.state.content = '😀'.repeat(20000);
+      const runs = [];
+      for (const [command, argv] of [['doctor', ['doctor']], ['schema', ['schema']], ['list', ['list']], ['show', ['show', 'item-1']]]) runs.push({ command, ...await pair(argv) });
+      return { runs, unverified: [] };
     },
     'operation-recovery': async () => {
       const injected = host();

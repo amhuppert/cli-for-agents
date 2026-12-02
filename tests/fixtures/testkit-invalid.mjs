@@ -29,6 +29,8 @@ export function invalidContractFixtures(valid) {
       const evidence = await valid['unicode-spill']();
       return { ...evidence, spilled: { ...evidence.spilled, stdout: evidence.expectedSpill, artifacts: [] } };
     },
+    // A consumer that supplies no worst-case run leaves its query commands unproven.
+    'default-level-inline': async () => ({ runs: [], unverified: [] }),
     'operation-recovery': async () => {
       const evidence = await valid['operation-recovery']();
       const { recovery: _lost, ...envelope } = evidence.json.envelope;

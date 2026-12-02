@@ -1,5 +1,6 @@
 import type { RegistryNode } from "./registry.js";
-import { checkCaller, invalidInput, isName, scalar } from "./input-model.js";
+import { checkCaller, invalidInput, isName, scalar, UsageIssuesError } from "./input-model.js";
+import { protocolLimits } from "../results.js";
 import type { CheckedInput, FlagEntry } from "./input-model.js";
 
 /** json is the production selection. explicitJson is defined only for exactly one
@@ -26,6 +27,14 @@ function similarFlags(unknown: string, accepted: readonly string[]): string[] {
     .slice(0, 3).map(candidate => `--${candidate.name}`);
 }
 
+/** An argv token as the caller typed it, quoted and escaped so it is one readable token:
+ * every control, separator or lone surrogate becomes \uXXXX, and it is cut to 64 code points. */
+function echoToken(token: string, limit = 64): string {
+  const characters = Array.from(token);
+  const cut = characters.length > limit ? `${characters.slice(0, limit).join("")}…` : token;
+  return JSON.stringify(cut).replace(/[\p{Cc}\p{Cs}\u2028\u2029]/gu, character => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+function fits(message: string): boolean { return new TextEncoder().encode(JSON.stringify(message)).byteLength <= protocolLimits.diagnosticSummary; }
 export type FormatObservation = { readonly json: boolean; readonly explicitJson: boolean | undefined };
 export type TokenResolution = FormatObservation & (
   | { readonly kind: "offline"; readonly route: "help" | "version" | "exit-codes"; readonly path: string }
@@ -49,7 +58,8 @@ function tokenValue(definition: FlagEntry["definition"]["value"], token: string 
 /** Globals may surround route tokens; command-specific flags follow the leaf.
  * Retain format before reporting any refusal. Keep scanning after lexical errors
  * so option ordering cannot change error representation; never scan past --. */
-export function parseTokens(nodes: Readonly<Record<string, RegistryNode>>, argv: readonly string[], retainFormat: (format: FormatObservation) => void = () => {}): TokenResolution {
+/** `selectedJson` is a caller's format selection (runForTest), which --out acceptance honors like --json. */
+export function parseTokens(nodes: Readonly<Record<string, RegistryNode>>, argv: readonly string[], retainFormat: (format: FormatObservation) => void = () => {}, selectedJson?: boolean): TokenResolution {
   if (!Array.isArray(argv) || argv.some(token => typeof token !== "string" || token.includes("\0"))) throw new TypeError("Expected argv string tokens.");
   const sharedFlags: Record<string, FlagEntry> = Object.create(null);
   const familyFlags = Object.values(nodes).find(candidate => candidate.model)?.model?.flags ?? {};
@@ -77,6 +87,7 @@ export function parseTokens(nodes: Readonly<Record<string, RegistryNode>>, argv:
         const equals = token.indexOf("=");
         const name = token.slice(2, equals < 0 ? undefined : equals);
         const entry = (node.model?.flags ?? sharedFlags)[name];
+        if (!entry && name === "out" && !node.model) throw new TypeError("--out is not accepted here: only a command's result can be saved. Put --out after the complete command path, or remove it for help, version and exit-codes.");
         if (!entry) {
           const help = [nodes[""]?.summary, node.path, "--help"].filter(Boolean).join(" ");
           const similar = similarFlags(name, Object.keys(node.model?.flags ?? sharedFlags));
@@ -104,7 +115,21 @@ export function parseTokens(nodes: Readonly<Record<string, RegistryNode>>, argv:
         const child = isName(token) ? nodes[path] : undefined;
         if (!child) {
           const children = Object.values(nodes).filter(candidate => candidate.path && candidate.path.split(" ").slice(0, -1).join(" ") === node.path).map(candidate => candidate.path).sort();
-          throw new TypeError(`Unknown command path. Use ${[nodes[""]!.summary, node.path, "--help"].filter(Boolean).join(" ")}. Commands: ${children.join(", ")}.`);
+          const help = [nodes[""]!.summary, node.path, "--help"].filter(Boolean).join(" ");
+          // The echo never costs the inventory: past the diagnostic limit each becomes its own
+          // bounded issue, the token cut shorter if it must be and the commands split between issues.
+          let cut = 64, unknown = `Unknown command path ${echoToken(token, cut)}. Use ${help}.`;
+          while (!fits(unknown) && cut > 8) unknown = `Unknown command path ${echoToken(token, cut = Math.floor(cut / 2))}. Use ${help}.`;
+          const whole = `${unknown} Commands: ${children.join(", ")}.`;
+          if (fits(whole)) throw new TypeError(whole);
+          const lists: string[][] = [];
+          for (const child of children) {
+            const current = lists.at(-1);
+            if (current && fits(`${lists.length === 1 ? "Commands" : "More commands"}: ${[...current, child].join(", ")}.`)) current.push(child);
+            else lists.push([child]);
+          }
+          throw new UsageIssuesError([{ code: "invalid_value", message: unknown },
+            ...lists.map((list, index) => ({ code: "invalid_value", message: `${index === 0 ? "Commands" : "More commands"}: ${list.join(", ")}.` }))]);
         }
         node = child;
       }
@@ -126,6 +151,8 @@ export function parseTokens(nodes: Readonly<Record<string, RegistryNode>>, argv:
   }
   const help = bool("help"); const version = bool("version");
   if (help && (version || namedOffline) || version && namedOffline && namedOffline !== "version") throw new TypeError("Conflicting offline routes.");
+  // An offline route prints help or a catalog, never a result: a destination would be silently ignored.
+  if ((help || version) && Object.hasOwn(rawFlags, "out")) throw new TypeError(`--out is not accepted with --${help ? "help" : "version"}: it prints offline text, not a result to save.`);
   if (help || version || namedOffline || !node.path && argv.length === 0) return { kind: "offline", route: help ? "help" : namedOffline ?? (version ? "version" : "help"), path: node.path, json, explicitJson };
   if (!node.model) throw new TypeError("A group requires a command or --help.");
   const callerFlags: Record<string, string | number | boolean | readonly (string | number | boolean)[]> = Object.create(null);
@@ -156,5 +183,6 @@ export function parseTokens(nodes: Readonly<Record<string, RegistryNode>>, argv:
   }
   if (offset < positionals.length) throw new TypeError("Unexpected positional argument.");
   if (passthrough !== undefined) extra.passthrough = passthrough;
-  return { kind: "leaf", node, input: checkCaller(model, { args, flags: callerFlags, ...extra }, false), json, explicitJson };
+  return { kind: "leaf", node, input: checkCaller(model, { args, flags: callerFlags, ...extra }, false,
+    { json: selectedJson ?? json, validation: node.kind === "validation" }), json, explicitJson };
 }

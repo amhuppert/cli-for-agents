@@ -161,15 +161,15 @@ test('runtime artifact policy refuses canonical dataset roots and symlink ancest
   assert.ok(exported.envelope.payload.artifact.path.startsWith(await realpath(alternate) + '/'));
 });
 
-test('bundled executable runs all seven inherited cases against the local CLI', () => {
+test('bundled executable runs all eight inherited cases against the local CLI', () => {
   const result = data(run(join(scratch, 'contracts'), ['contracts', '--json']));
-  assert.deepEqual(result.passed, ['offline-paths', 'schema-issue-survival', 'single-guidance-arbitration', 'unknown-totals', 'shell-safe-references', 'unicode-spill', 'operation-recovery']);
+  assert.deepEqual(result.passed, ['offline-paths', 'schema-issue-survival', 'single-guidance-arbitration', 'unknown-totals', 'shell-safe-references', 'unicode-spill', 'operation-recovery', 'default-level-inline']);
 });
 
 test('inherited callback evidence exposes each local production scenario', async () => {
   const file = await bundleLocal('.cc/temp/local-pilot/contracts', 'contracts.fixture.ts');
   const fixture = await import(file);
-  assert.equal((await fixture.runLocalContracts()).length, 7);
+  assert.equal((await fixture.runLocalContracts()).length, 8);
 });
 
 

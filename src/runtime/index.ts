@@ -26,7 +26,10 @@ export interface Host {
     readonly canonicalPath: (path: string) => Promise<string>;
     /** Follows canonical path checks; reference tooling distinguishes missing files. */
     readonly kind: (path: string) => Promise<"file" | "directory" | "missing">;
-    readonly writeAtomic: (path: string, data: Uint8Array, collision: "reuse-identical-or-refuse") => Promise<void>;
+    /** Publish complete bytes atomically. "reuse-identical-or-refuse" keeps an existing
+     * file with identical bytes and refuses different ones; "replace" atomically replaces
+     * an existing regular file and refuses a directory (EISDIR) or other entry kind. */
+    readonly writeAtomic: (path: string, data: Uint8Array, collision: "reuse-identical-or-refuse" | "replace") => Promise<void>;
     /** Create a directory and missing ancestors; an existing directory succeeds. Refuse
      * an existing file or file ancestor, and never delete, replace or change entries.
      * Check cancellation before and after creation; created directories may remain. */
@@ -109,12 +112,31 @@ export type CliOptions<Contexts, D extends ErrorDefinitions, G extends Readonly<
     readonly load: () => Promise<{ readonly default: GuidanceProvider<Contexts> }>;
     readonly conflictSink: ConflictSink;
   };
-  readonly output: { readonly maxBytes?: Bytes; readonly artifacts: ArtifactPolicySource<Contexts> };
+  readonly output: { readonly maxBytes?: Bytes; readonly artifacts: ArtifactPolicySource<Contexts>;
+    /** Told once per run whose response exceeded the output budget at a selection
+     * nobody planned to be large. Awaited before the result returns; a sink that
+     * throws or rejects is ignored. */
+    readonly spillSink?: SpillSink };
   readonly documentation?: DocumentationRoot;
   readonly helpContext?: HelpContext;
   /** Required even without domain connection codes: KERNEL_CONTEXT uses exit 3. */
   readonly doctor: Invocation<"read">;
 };
+/** A response exceeded the output budget at a selection not planned to be large: no
+ * explicit `--out`, no binary export and no selected `artifact-eligible` level. Delivery
+ * kept what fits inline and saved the whole response when it could. */
+export type SpillEvent = {
+  readonly type: "output.spill";
+  /** Registered path of the command or validation twin that ran. */
+  readonly commandPath: string;
+  /** The selected detail level; absent at the default level. */
+  readonly level?: string;
+  readonly format: "text" | "json";
+  /** Attempted complete stdout plus stderr in the requested format, and the budget it exceeded. */
+  readonly inlineBytes: Bytes;
+  readonly maxBytes: Bytes;
+};
+export type SpillSink = (event: SpillEvent) => void | Promise<void>;
 export type Cli<Contexts = never> = Brand<"Cli", (contexts: Contexts) => void>;
 
 /** Synchronous shape validation only, including reference syntax/root declaration.
@@ -216,7 +238,8 @@ export type ReferenceValidation =
 export type ReferenceHost = {
   readonly files: Host["files"] & {
     /** Reference-tool-only replacement of an existing document. Absent capability
-     * permits check mode only. The kernel artifact writer remains no-clobber. */
+     * permits check mode only. The kernel artifact writer replaces only a caller-named
+     * --out export inside the artifact directory, through Host.files.writeAtomic. */
     readonly replace?: (path: string, data: Uint8Array, signal: AbortSignal) => Promise<void>;
   };
 };

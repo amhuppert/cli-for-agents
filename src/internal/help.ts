@@ -7,6 +7,7 @@ import { bytes, milliseconds } from "../values.js";
 import { assertFields, assertRecord, assertText, frozenJson } from "./validation.js";
 import { exitTaxonomy, exitCodeForClass } from "./exit-codes.js";
 import { kernelErrors } from "../results.js";
+import { checkOutDescription } from "./input-model.js";
 
 export function projectHelp<Contexts>(cli: Cli<Contexts>, path: string): HelpNode {
   const state = registryState(cliRegistry(cli));
@@ -28,9 +29,11 @@ export function projectHelp<Contexts>(cli: Cli<Contexts>, path: string): HelpNod
   const artifactPolicy = options.output.artifacts;
   const flags = Object.values((model ?? hubModel)?.flags ?? {})
     .filter(entry => model || entry.global || entry.help.source === "framework" && entry.help.kind === "boolean")
-    .map(entry => entry.help.name === "out" && !("resolve" in artifactPolicy)
-      ? { ...entry.help, description: `${entry.help.description} Artifact directory: ${JSON.stringify(artifactPolicy.directory)}.` }
-      : entry.help);
+    // A check shares its write's input model, but its --out is an ordinary read's.
+    .map(entry => entry.help.name === "out" && node.kind === "validation" ? { ...entry.help, description: checkOutDescription } : entry.help)
+    .map(entry => entry.name === "out" && !("resolve" in artifactPolicy)
+      ? { ...entry, description: `${entry.description} Artifact directory: ${JSON.stringify(artifactPolicy.directory)}.` }
+      : entry);
   const args = (spec?.args ?? []).map(arg => ({ name: arg.name, description: arg.description,
     required: arg.required !== false && arg.default === undefined, variadic: arg.variadic === true, value: arg.value, ...(arg.default !== undefined ? { default: arg.default } : {}) }));
   const usage = [state.name, path, ...args.map(arg => `${arg.required ? "<" : "["}${arg.name}${arg.variadic ? "..." : ""}${arg.required ? ">" : "]"}`),
@@ -72,7 +75,7 @@ export function projectHelp<Contexts>(cli: Cli<Contexts>, path: string): HelpNod
     ...(spec ? { effects: node.kind === "validation" ? "read" as const : spec.effects,
       presentation: node.kind === "validation" || spec.effects === "write" ? "outcome" as const : spec.presentation ?? "query",
       levels: Object.fromEntries(Object.entries(model!.selectors).map(([name, selectors]) => [name, { selectors, output: spec.levels![name]!.output }])),
-      ...(spec.payload ? { payload: spec.payload } : {}), ...(spec.output ? { output: spec.output } : {}) } : {}),
+      ...(spec.payload ? { payload: spec.payload } : {}), ...(spec.output && node.kind !== "validation" ? { output: spec.output } : {}) } : {}),
   }), examples: Object.freeze(examples) });
 }
 

@@ -453,3 +453,47 @@ test("Captured hosts record directory creation per invocation without changing i
   await assert.rejects(captured.files.ensureDirectory("/cancelled", aborted.signal), { name: "AbortError" });
   assert.deepEqual(calls.map(call => call.path), ["/artifacts/nested", "/cancelled"]);
 });
+
+// LIB-4: a caller-named export replaces an earlier file; it never replaces a directory.
+for (const flavor of ["Node", "test"]) {
+  test(`${flavor} host replace overwrites a regular file atomically and refuses a directory`, async (t) => {
+    const root = flavor === "Node" ? await temporary(t) : "/fixture";
+    const host = flavor === "Node" ? await nodeHost() : createTestHost({ directories: [root, `${root}/folder`] });
+    if (flavor === "Node") await mkdir(`${root}/folder`);
+    const output = `${root}/export.json`;
+    await host.files.writeAtomic(output, encode("first"), "replace");
+    await host.files.writeAtomic(output, encode("second, longer"), "replace");
+    assert.deepEqual(await host.files.read(output, bytes(64), signal()), encode("second, longer"));
+    await host.files.writeAtomic(output, encode("short"), "replace");
+    assert.deepEqual(await host.files.read(output, bytes(64), signal()), encode("short"));
+    await assert.rejects(host.files.writeAtomic(`${root}/folder`, encode("x"), "replace"), { code: "EISDIR" });
+    await assert.rejects(host.files.writeAtomic(`${root}/absent/child`, encode("x"), "replace"), { code: "ENOENT" });
+    // reuse-identical-or-refuse keeps refusing different bytes.
+    await assert.rejects(host.files.writeAtomic(output, encode("other"), "reuse-identical-or-refuse"), /collision/i);
+    if (flavor === "Node") assert.deepEqual((await readdir(root)).sort(), ["export.json", "folder"], "no staging debris remains");
+  });
+}
+
+// Checkpoint C review: containment compares the on-disk spelling, and replacement is atomic for readers.
+test("Node canonical paths use the on-disk spelling of existing components", async (t) => {
+  const root = await temporary(t);
+  await mkdir(join(root, "Data"));
+  const host = await nodeHost();
+  let insensitive = true;
+  try { await readdir(join(root, "DATA")); } catch { insensitive = false; }
+  if (!insensitive) return t.skip("case-sensitive filesystem");
+  assert.equal(await host.files.canonicalPath(join(root, "DATA", "new.json")), join(root, "Data", "new.json"));
+});
+test("Node replace leaves an open reader on the complete old file", async (t) => {
+  const root = await temporary(t);
+  const host = await nodeHost();
+  const output = join(root, "export.json");
+  await host.files.writeAtomic(output, encode("old content"), "replace");
+  const { open } = await import("node:fs/promises");
+  const reader = await open(output, "r");
+  try {
+    await host.files.writeAtomic(output, encode("new"), "replace");
+    assert.equal((await reader.readFile()).toString(), "old content");
+    assert.equal((await readFile(output)).toString(), "new");
+  } finally { await reader.close(); }
+});

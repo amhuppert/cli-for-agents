@@ -27,3 +27,19 @@ accepts<Preparation<object>>({ ok: true, value: {}, hint: hint(invocation(status
 accepts<Preparation<object>>({ ok: true, value: {}, reminders: ["Keep this true"] });
 // @ts-expect-error Successful preparation does not return result data.
 accepts<Preparation<object>>({ ok: true, value: {}, data: {} });
+import { bytes, mutation, recoveryFacts } from "cli-for-agents";
+const textSpec = { path: "save", summary: "Save", description: "Save a payload", requires: "none", effects: "write", args: [], flags: {}, payload: { maxBytes: bytes(64), validatePath: "save-check", examples: [{ payload: {}, why: "Example payload" }] } } as const;
+mutation<typeof textSpec, undefined, null, typeof errors.definitions, {}, unknown, { readonly records: number }>({
+  decode: { "~standard": { version: 1, vendor: "fixture", validate: value => ({ value }) } },
+  prepare: async () => ({ ok: true, value: null, preview: { records: 1 } }),
+  commit: async () => ({ effect: "applied", recovery: recoveryFacts([{ kind: "save", id: "one" }]), result: { ok: true, data: {} } }),
+  // @ts-expect-error A preview renderer returns text.
+  previewText: preview => preview.records,
+});
+mutation<typeof textSpec, undefined, null, typeof errors.definitions, {}, unknown, { readonly records: number }>({
+  decode: { "~standard": { version: 1, vendor: "fixture", validate: value => ({ value }) } },
+  prepare: async () => ({ ok: true, value: null, preview: { records: 1 } }),
+  commit: async () => ({ effect: "applied", recovery: recoveryFacts([{ kind: "save", id: "one" }]), result: { ok: true, data: {} } }),
+  // @ts-expect-error The renderer reads the declared preview, not an invented field.
+  previewText: preview => preview.planned,
+});

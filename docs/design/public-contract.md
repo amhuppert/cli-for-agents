@@ -10,14 +10,14 @@ signatures are canonical; deep source/dist imports are not supported.
 
 ## Public boundary
 
-The package has four export paths, 40 function exports and two constant objects.
+The package has four export paths, 41 function exports and two constant objects.
 The [complete value/type/owner inventory](../implementation/api-inventory.md)
 is reconciled with built ESM. Private brands appear in declarations for checking,
 but their key and stamping mechanisms have no public export.
 
 | Import | Implemented values |
 | --- | --- |
-| `cli-for-agents` | `commandsFor`, `defineGroup`, `defineFlow`, `invocation`, `validationInvocation`, `runner`, `writeRunner`, `payloadRead`, `mutation`, `defineErrors`, `recoveryFacts`, `page`, `elide`, `binaryArtifact`, `bytes`, `count`, `milliseconds`, `id`; constants `kernelErrors`, `protocolLimits` |
+| `cli-for-agents` | `commandsFor`, `defineGroup`, `defineFlow`, `invocation`, `validationInvocation`, `runner`, `writeRunner`, `payloadRead`, `mutation`, `defineErrors`, `recoveryFacts`, `page`, `fitPage`, `elide`, `binaryArtifact`, `bytes`, `count`, `milliseconds`, `id`; constants `kernelErrors`, `protocolLimits` |
 | `cli-for-agents/runtime` | `createCli`, `runCli`, `main`, `nodeHost`, `helpNode`, `commandReference`, `validateReferences`, `writeCommandReference`, `decodeEnvelope`, `renderInvocation` |
 | `cli-for-agents/guidance` | `hint`, `instruction`, `defineReminderRule`, `defineSteering`, `evaluateGuidance` |
 | `cli-for-agents/testing` | `createTestHost`, `runForTest`, `contractTests`, `createContractFixtures`, `expectBounded`, `expectLazy`, `expectDisclosureParity` |
@@ -85,9 +85,14 @@ Caller inputs and handler inputs are distinct:
 - Level keys derive selectors. Explicit nonempty tuples support combinations such
   as `--context --full`. Selection requires a unique most-specific declared set;
   ties, incomparable matches and extra selector tokens fail. Domain filters remain
-  independent. An artifact-eligible level permits `--out`; finite binary commands
-  permit it without a level, and so does a command that declares
-  `output: "artifact-eligible"` because its own result can be large.
+  independent. With `--json`, every read and every validation twin accepts `--out`,
+  which saves the JSON data itself, so `--json --out=<name>` yields the same file at
+  any response size. Text `--out` needs a planned large selection: an
+  artifact-eligible level, `output: "binary"` for finite exports, or
+  `output: "artifact-eligible"` for a command whose own result can be large. A text
+  `--out` elsewhere is refused naming `--json` and any eligible selector; a write
+  refuses `--out` naming its check; `--help` and `--version` refuse it because they
+  print no result. A test that selects JSON through `runForTest` counts as `--json`.
 - `invocation` checks exact caller inputs and preserves argument token boundaries.
   Secret flags are excluded; only a declared credential environment fallback makes
   omission runnable. `validationInvocation` targets the generated read-only twin.
@@ -121,7 +126,12 @@ and one hint or instruction. The kernel checks only the preview and guidance; it
 never serializes or freezes the value. The validation twin returns
 `{ valid: true, payloadHash, preview? }` with that guidance and never commits. Its
 outcome is `{ state: "valid" }` unless the preparation supplies one, so the final
-line of every passing check is its verdict. The
+line of every passing check is its verdict. A check's text output is text: the
+mutation's optional `previewText(preview)` summarizes the preview as its primary
+text; without one, a preview whose compact JSON fits 512 bytes prints as one
+`preview: <json>` line and a larger one as `preview: <bytes> bytes of JSON not shown
+as text; add --json to read it.` `valid` and `payloadHash` stay in JSON. The
+renderer runs for the check only, in both formats, like a runner's `text`. The
 write prepares again, ignores successful-preparation guidance and preview, passes
 only `{ value, payloadHash }` to commit, and returns commit's own result and
 guidance. A refusal's guidance applies to check and write alike. A check is not an
@@ -265,23 +275,65 @@ argv/JSON to retain reference token boundaries within the bound.
 
 A successful automatic spill is normal delivery, not a diagnostic. The artifact
 payload carries `spill: { format, inlineBytes, maxBytes }`: the attempted complete
-serialized stdout plus stderr in the requested format, and the run budget. Text
-prints `notice: inline <text|JSON> output of <inlineBytes> bytes exceeds the
-<maxBytes>-byte budget; full response saved as <text|JSON> in the artifact.` followed by the
-`artifact:` manifest line, whose `bytes` is the size of the saved file. Success keeps
-`ok`, effect and exit code and gains no `KERNEL_OUTPUT` issue; legitimate issues
-stay while they fit, and the complete response artifact holds any that must be
-dropped. A failed primary response spills the same way and keeps its classification.
-Explicit `--out` and binary receipts carry no spill metadata. The decoder requires
-spill metadata exactly on `stdout_budget_exceeded` manifests.
+serialized stdout plus stderr in the requested format, and the run budget. Success
+keeps `ok`, effect and exit code and gains no `KERNEL_OUTPUT` issue; legitimate
+issues stay while they fit, and the complete response artifact holds any that must
+be dropped. A failed primary response spills the same way and keeps its
+classification. Explicit `--out` and binary receipts carry no spill metadata. The
+decoder requires spill metadata exactly on `stdout_budget_exceeded` manifests. A
+compact receipt keeps a hint that fits unless delivery itself failed the response.
 
-Text errors also spill optional detail beyond four lines or 2,048 bytes, even when
-the total response fits the byte budget. This uses `diagnostics_exceeded` when the
-byte budget was not exceeded. The artifact contains the complete JSON response, so
-inspection never requires rerunning a mutation. Inline text names the artifact and
-retains the error, guidance, effect, recovery and outcome; if storage fails, it
-explicitly reports the omission. Small secondary diagnostics stay intact. JSON
-output retains full diagnostics until the normal byte budget requires spilling.
+Text keeps what fits instead of replacing it. When a text response cannot print
+whole, delivery keeps its protocol frame (an error's `error:`/`why:` and references,
+reminders, hint, outcome and instruction) and fills the remaining room with whole
+lines of the body: the primary text, and on a failure its `issue:` and `details:`
+lines. A failure and a query keep their head; a successful outcome command keeps its
+tail, so its outcome line stays final. When not even one line fits, a UTF-8-safe
+fragment of it stays, marked with `…` on its cut side. One notice brackets the kept
+lines — the first line of a success's stdout, after a failure's error frame — and
+repeats immediately before the `artifact:` line:
+
+```text
+notice: partial output: showing the first 412 of 1304 lines (20344 bytes omitted); the complete response is saved as text in the artifact.
+```
+
+The notice also names what else it had to drop (`40 issues omitted`, `hint omitted`,
+`secondary failures collapsed by code`, `error message omitted`), and ends
+`the complete response could not be saved.` when no artifact could be written, or
+`the omitted part is not saved; the artifact holds the requested export` when the
+artifact is an `--out` or binary export rather than the response. When no body line
+fits, one notice names them instead (`3 lines omitted (6 bytes)`); a response that
+fits whole prints no notice unless something else was dropped. Optional parts leave in a fixed order while required
+protocol does not fit: success issues and repeated secondary detail, then the hint,
+then the primary message; every text variant is tried before the emergency JSON
+representation. The excerpt is for responses nobody planned to be large: a success
+at a selected level declared `artifact-eligible`, a success with explicit `--out`,
+and a binary export print only `notice: inline <text|JSON> output of <inlineBytes>
+bytes exceeds the <maxBytes>-byte budget; full response saved as <text|JSON> in the
+artifact.` (or nothing for `--out`) and the `artifact:` line. A command that
+declares `output: "artifact-eligible"` but runs at its default selection still
+keeps an excerpt. JSON is never cut: a truncated document is not valid, so JSON
+keeps its compact receipt.
+
+`CliOptions.output.spillSink(event)` is told once per run whose complete
+rendering exceeded the budget at a selection nobody planned to be large (no
+`--out`, no binary export, no selected `artifact-eligible` level), in either format
+and whether or not the artifact could be written. `SpillEvent` carries
+`type: "output.spill"`, the registered `commandPath` of the command or twin that
+ran, the selected `level` when one was, the format, `inlineBytes` and `maxBytes`. It
+is awaited before the result returns; a sink that throws or rejects is ignored, so
+the application's record never changes the response. Help and parse refusals never
+report.
+
+A text failure also moves detail beyond its limit to a complete artifact, even when
+the total response fits the byte budget (`diagnostics_exceeded`), and keeps the part
+that fits inline. The limit is `CommandSpec.failureDetail.maxBytes` when the command
+declares it, otherwise four lines or 2,048 bytes. A command whose failure output is
+its point, such as a test or build runner, declares a larger limit and renders that
+output from the failure's `data`: the artifact for a failure is the complete JSON
+envelope, so the omitted failures are recoverable from its data without rerunning.
+More than four secondary failures collapse to one line per code. JSON output retains
+full diagnostics until the normal byte budget requires spilling.
 
 Artifact policy is explicit or resolved from environment/app state before release.
 Delivery prepares it only when a response needs an artifact: it canonicalizes the
@@ -295,12 +347,32 @@ the directory, unresolved path, denied permission, no space, non-directory ances
 generic creation failure) with the configured directory when it fits; resolver and
 host exception text is never printed. Routes that never reach the post-operation
 hook use only a static policy and never call a resolver. Automatic spill, explicit `--out` and finite binary
-requests share atomic collision/refusal semantics. Identical content may be reused;
-unrelated files are not overwritten. Manifests report absolute path, actual
-bytes/SHA256, format/media type, reason and `contains`.
+requests share one atomic writer. A caller-named `--out` destination replaces an
+earlier regular file there (`Host.files.writeAtomic(..., "replace")`), so a scratch
+export can be rerun; it refuses an existing directory or other entry kind. Automatic
+spills and unnamed binary exports use content-addressed names and keep
+reuse-identical-or-refuse. Every refusal says what it protects and what to do: a
+destination outside the artifact directory is refused because an export can never
+replace a project file, and names the fix (a bare filename or a path under that
+directory). Manifests report absolute path, actual bytes/SHA256, format/media type,
+reason and `contains`.
 Wire decoding enforces the writer's media-type syntax and format/content
 correlation: binary format requires binary contents, and other formats cannot
 claim binary contents. Decoding does not grant filesystem authority.
+
+`fitPage({ items, total, more, reveal, detail, text?, budget? })` sizes a page by its
+rendering instead of its row count. It keeps the longest prefix of the candidate rows
+whose page, measured as compact JSON and through the command's own `text` renderer
+(default: indented JSON), fits `budget` (default 32,768) less
+`protocolLimits.pageReserve` (4,096 bytes for the envelope, guidance and outcome),
+including the continuation `reveal(returned)` for the actual cut. A row too large for
+any page becomes an `Elision` carrying `detail(row)` (a read within 1,024 serialized
+bytes), so a page always holds at least one row and its next-page command survives
+delivery. Text is measured after reserved-label neutralization, a continuation is
+built only for a real cut, and no candidate rows yield an empty terminal page. The
+reserve covers ordinary guidance; a response carrying more than the page, or
+unusually large hints and reminders, passes a smaller `budget`. If a page still
+overflows, the excerpt keeps its head and its continuation hint inline. `page()` is unchanged for sources already cut.
 
 `elide(value, { maxBytes, reveal })` returns a detached frozen copy of a value whose
 serialized JSON fits `maxBytes`, or `{ elided: true, bytes, reveal }` with the measured
@@ -360,12 +432,15 @@ that cannot load rejects the call. Named-block check mode does not write. The wr
 document over `maxBytes` with those counts instead of trimming.
 
 The testkit runs the production runtime, captures output/artifacts/host calls/events,
-and supplies seven inherited cases. `runForTest` renders the requested format
+and supplies eight inherited cases. `runForTest` renders the requested format
 without rewriting argv; one valid explicit `--json[=bool]` that contradicts it
 throws before host or handler access, while malformed or duplicate format flags stay
 testable usage failures. `createTestHost({ directories })` seeds empty virtual
 directories. Default fixtures are canonical library controls; consumers supply all
-seven callbacks to prove their own services. `expectDisclosureParity` checks
+eight callbacks to prove their own services. The eighth, `default-level-inline`,
+has no library control: the consumer supplies one worst-case run per query command
+at its default selection, or lists the command as unverified in its own test file,
+and the case fails naming every query command that has neither. `expectDisclosureParity` checks
 caller-supplied field inventories, not the meaning of prose, with an explicit typed
 JSON-only exception inventory (reason, extra fields, deletion condition); exceptions
 never relax byte bounds. A failure lists every mismatched command in path order with

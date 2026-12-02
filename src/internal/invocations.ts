@@ -15,7 +15,7 @@ export function makeInvocation(command: Pick<Command, "spec" | "globalFlags">, i
   const spec = data.model.spec;
   if (validation && (spec.effects !== "write" || !spec.payload)) throw new TypeError("Command has no validation twin.");
   const caller = frozenJson(input);
-  const checked = checkCaller(data.model, caller, true);
+  const checked = checkCaller(data.model, caller, true, { json: false, validation });
   const flags: Record<string, string | number | boolean | readonly (string | number)[]> = { ...(caller as { flags?: Invocation["flags"] }).flags };
   if (checked.file !== undefined) flags["file"] = checked.file;
   if (checked.out !== undefined) flags["out"] = checked.out;

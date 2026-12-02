@@ -1,4 +1,4 @@
-import { elide, recoveryFacts, runner, type Elision, type JsonData, type PayloadDeclaration } from "cli-for-agents";
+import { elide, fitPage, recoveryFacts, runner, type Elision, type JsonData, type PayloadDeclaration } from "cli-for-agents";
 /** Unsuppressed family/provider/handler positives, compiled in their own program. */
 import { commandsFor, defineErrors, bytes, invocation, mutation, type CommandSpec, type ReadHandler, type FamilyCode, type CliError, type AnyResult, type Result, type Preparation, type AnyCommitReport } from "cli-for-agents";
 import { createCli, type ContextProviders, type GuidanceProvider, type Host } from "cli-for-agents/runtime";
@@ -90,6 +90,10 @@ accepts<PayloadDeclaration>({ maxBytes: bytes(100), examples: [{ payload: { id: 
 // An elided field keeps the caller's DTO type beside the Elision marker.
 const field: JsonData<Dto> | Elision = elide<Dto>({ id: "1" }, { maxBytes: bytes(64), reveal: invocation(command, {}) });
 accepts<string | true>("elided" in field ? field.elided : field.id);
+// A page fitted by bytes keeps the row type beside elided oversize rows.
+const fitted = fitPage<Dto>({ items: [{ id: "1" }], total: { kind: "unknown" }, more: true, reveal: () => invocation(command, {}),
+  detail: () => invocation(command, {}), text: value => String(value.items.length), budget: bytes(8192) });
+accepts<string | true>(fitted.items.map(row => "elided" in row ? row.elided : row.id)[0]!);
 
 // All four package surfaces consume the same bound declaration and context map.
 import { hint } from "cli-for-agents/guidance";

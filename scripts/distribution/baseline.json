@@ -1,5 +1,5 @@
 {
-  "bytes": 117760,
+  "bytes": 131072,
   "eager": [
     "offline:dist/commands.js",
     "offline:dist/disclosure.js",

@@ -1,9 +1,10 @@
-# Consumer migration guide: after cli-for-agents#3 and #4
+# Consumer migration guide: after cli-for-agents#3, #4 and #5
 
 This guide is for projects that consume cli-for-agents through a private yalc
 snapshot. It covers the snapshot that follows `7fd35c1` (the book-ingest
 retrospective, ticket cli-for-agents#3) and, in [its own section](#after-cli-for-agents4),
-the workflow-audit retrospective (ticket cli-for-agents#4). Each section states what breaks, what
+the workflow-audit retrospective (ticket cli-for-agents#4) and the
+[review-convergence audit](#after-cli-for-agents5) (ticket cli-for-agents#5). Each section states what breaks, what
 you must change, and what the change lets you delete. Source signatures in `src/`
 are canonical; the [public contract](../design/public-contract.md) describes them.
 
@@ -109,6 +110,69 @@ the named artifact for complete diagnostics instead of repeating the operation.
 - `elide(value, { maxBytes, reveal })` replaces one oversized field, such as a
   context's structured result in `run show`, with `{ elided: true, bytes, reveal }`
   once that command has a scoped read to reveal into.
+
+## After cli-for-agents#5
+
+### Breaking changes
+
+1. **An overflowing text response keeps a bounded part inline.** Where text output
+   used to be only a `notice:` line and the `artifact:` manifest, it now keeps the
+   protocol frame and as many whole body lines as fit, bracketed by
+   `notice: partial output: showing the first <K> of <N> lines (<B> bytes omitted); …`
+   (a tail, `showing the last`, for a successful outcome command). On a success the
+   notice is stdout's first line, ahead of a query's outcome digest. Tests that
+   asserted the old `notice: inline … output of … bytes exceeds …` line on a
+   default-level text spill, or the `notice: diagnostic detail exceeds the inline
+   limit` line on a long text failure, assert the partial notice instead; the old
+   lines remain for a selected `artifact-eligible` level, `--out` and binary
+   exports. A compact receipt now keeps a hint that fits, in both formats.
+2. **`Host.files.writeAtomic` takes `"replace"`.** A caller-named `--out` export now
+   replaces an earlier file at that name. A structural `Host` implementation must
+   accept the new collision mode: stage the bytes, refuse an existing directory with
+   `EISDIR` and any other non-regular entry, and rename over a regular file. Tests
+   that expected a second export to the same name to fail now expect it to succeed.
+3. **`--out` is accepted on every JSON read and refused with an explanation elsewhere.**
+   `--json --out=<name>` saves the JSON data at any size, on any read or validation
+   twin. Text `--out` on a selection that is not artifact-eligible is refused with
+   `--out on "<path>" saves JSON data: …`, a write names its check, and `--help`
+   refuses it. Tests that asserted `KERNEL_USAGE` for `--json --out` on a plain read
+   now see a saved file.
+4. **A check's text output no longer prints its data as JSON.** The validation
+   twin's text is now the mutation's `previewText(preview)` summary, or by default
+   one compact `preview:` line (or its size when larger than 512 bytes), followed by
+   the hint and the verdict. `valid` and `payloadHash` remain only in `--json`.
+   Tests that parsed the JSON document at the top of a check's text output read
+   `--json` instead; Command Center's `run workflow-check` and
+   `run context edit-check` supply `previewText` to summarize their previews.
+5. **An unknown command echoes the token it could not match.** The refusal reads
+   `Unknown command path "stat". Use cctl run --help. Commands: run launch, run show.`;
+   the token is quoted, escaped and cut to 64 code points. When the whole message
+   would pass the 512-byte diagnostic limit, the token and the command list arrive as
+   two issues. Tests pinning the old wording add the quoted token.
+6. **`ContractFixtures` has an eighth callback, `default-level-inline`.** A consumer
+   that supplies its own fixture object fails to compile until it adds one; one that
+   uses `createContractFixtures` gets a failing case naming every query command
+   with no worst-case run. Supply a run per query command at its default selection
+   (for Command Center, `run show` against a run with large summaries), or list
+   commands under `unverified` in the consumer's own test file and shrink that list.
+
+### What you can use
+
+- Command Center's tool preamble can say `--json --out=<name>` instead of redirecting
+  `--json` stdout: the file holds the JSON data at every response size, and a rerun
+  replaces it.
+- `CliOptions.output.spillSink(event)` receives an `output.spill` event with the
+  `commandPath` (and `level`, when selected) of every response that overflowed at a
+  selection nobody planned to be large. Log it to count default-level spills by
+  command; a throwing sink never changes the response.
+- `fitPage({ items, total, more, reveal, detail, text, budget })` cuts a candidate
+  page by its rendered bytes, reserving room for the continuation, and elides a row
+  too large for any page behind its `detail` read. Command Center's own list
+  commands that fill 20 rows by count use it with their text renderer and budget.
+- `CommandSpec.failureDetail: { maxBytes: bytes(n) }` keeps up to `n` bytes of a
+  failure's detail inline in text. Command Center's `validate run` declares it and
+  renders the runner output tail from the failure's `data`, first failures first, so
+  the artifact holds every omitted line.
 
 ## Breaking changes from cli-for-agents#3
 

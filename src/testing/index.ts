@@ -17,7 +17,7 @@ import { createCli, decodeEnvelope } from "../runtime/index.js";
 import { runProduction } from "../internal/runtime.js";
 import type { GuidanceEvent } from "../guidance/index.js";
 import type { AnyEnvelope } from "../results.js";
-import type { Cli, Environment, Host, RunResult } from "../runtime/index.js";
+import type { Cli, Environment, Host, RunResult, SpillEvent } from "../runtime/index.js";
 import type { Bytes, Milliseconds } from "../values.js";
 
 /** Runner-neutral tests: applications keep their real domain services when useful. */
@@ -40,8 +40,10 @@ export function createTestHost(options?: {
   readonly now?: number;
 }): TestHost { return makeTestHost(options); }
 
-export type TestEvent = GuidanceEvent
+export type TestEvent = GuidanceEvent | SpillEvent
   | { readonly type: "handler.load" | "context.acquire" | "context.release"; readonly commandPath: string }
+  /** The leaf a run resolved to: the command or twin path, and the selected level when one was. */
+  | { readonly type: "command.resolve"; readonly commandPath: string; readonly level?: string }
   | { readonly type: "guidance.arbitrate" };
 
 /** Raw output plus decoded evidence; JSON envelopes exist only in JSON runs. */

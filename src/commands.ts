@@ -6,7 +6,7 @@ import { makeInvocation } from "./internal/invocations.js";
 import { contractCheck } from "./internal/validation.js";
 import type { AnyCommitReport, AnyResult, Effect, Preparation, Prepared, ErrorDefinitions, ErrorCatalog, FamilyCode, Result, CommitReport } from "./results.js";
 import type { Host, Environment, InputFileSource } from "./runtime/index.js";
-import type { JsonData, JsonValue, NonEmpty } from "./values.js";
+import type { Bytes, JsonData, JsonValue, NonEmpty } from "./values.js";
 
 export type SkillReference = { readonly path: string; readonly readWhen: string };
 export type HelpSection =
@@ -33,7 +33,13 @@ export type DisclosureLevel = {
 export type CommandSpec = Metadata & InputSpec & { readonly requires: string;
   /** `binary`: the handler may return exported bytes. `artifact-eligible`: the command's
    * own result can be large, so `--out` is accepted without a level. Both add `--out`. */
-  readonly output?: "binary" | "artifact-eligible" } & (
+  readonly output?: "binary" | "artifact-eligible";
+  /** How many UTF-8 bytes of a failure's detail stay inline in text output: its primary
+   * text, then its issue lines, then its details line, whole lines first. Omitted:
+   * protocolLimits.errorDetailBytes and at most errorDetailLines lines. Declare it where
+   * the failure output is the point of the command, such as a test or build runner, and
+   * render that output from the failure's data so the response artifact holds all of it. */
+  readonly failureDetail?: { readonly maxBytes: Bytes } } & (
   | { readonly effects: "read";
       /** Queries lead with their digest; checks/jobs opt into a final outcome. */
       readonly presentation?: "query" | "outcome";
@@ -131,6 +137,11 @@ export type MutationHandler<S extends CommandSpec, App, PreparationData, D exten
   readonly commit: (input: PayloadHandlerInput<S, App, P, D, G> & {
     readonly prepared: Prepared<S["path"], PreparationData>;
   }) => Promise<AnyCommitReport<FamilyCode<D>>>;
+  /** The check's text: a summary of its preview, such as counts and the planned changes.
+   * Synchronous; it receives only the checked preview. --json keeps the structured
+   * preview. Omitted: a small preview prints as one compact `preview:` line and a large
+   * one is named with its size. */
+  readonly previewText?: (preview: NoInfer<JsonData<Preview>>) => string;
   readonly run?: never;
   readonly levels?: never;
   readonly text?: never;

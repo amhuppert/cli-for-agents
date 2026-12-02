@@ -1,6 +1,6 @@
 # Canonical API and runtime ownership inventory
 
-Ownership map for the 40 functions and two constant objects across the four package
+Ownership map for the 41 functions and two constant objects across the four package
 surfaces. All listed functions have implemented owners; no public path reaches the
 unused private scaffold helper. No deep import below the four package export paths is
 a supported consumer API. Source signatures are canonical, not copies in this
@@ -28,6 +28,7 @@ document; reconcile this map against `src` when a public signature changes.
 | root | runner | execution-lifecycle | Retains checked Data/text pairing privately; response consumes renderer |
 | root | writeRunner | execution-lifecycle | Commit-result Data/text pairing; response consumes renderer |
 | root | page | page-disclosure | Already-paged source and typed read continuation; handlers |
+| root | fitPage | page-disclosure | Longest prefix of candidate rows whose page, as compact JSON and as the command prints it, fits the output budget less protocolLimits.pageReserve with the actual continuation; a row too large for any page becomes an Elision with its detail read; handlers |
 | root | elide | page-disclosure | One value kept, or withheld behind its measured serialized size and a typed read that returns it; handlers |
 | root | binaryArtifact | artifact-delivery | Finite bytes/media type/basename/JSON summary request; handlers |
 | runtime | createCli | runtime-composition | Synchronous graph/shape construction via registry; consumers |
@@ -49,7 +50,7 @@ document; reconcile this map against `src` when a public signature changes.
 | testing | runForTest | consumer-testkit | Concrete keyed contexts plus the production runtime rendered in the requested format; explicit contradictory format flags throw; consumers/pilots |
 | testing | contractTests | consumer-testkit | Runner-neutral contract case inventory; consumers |
 | testing | expectBounded | consumer-testkit | Checks final serialized stream budget; consumer cases |
-| testing | createContractFixtures | consumer-testkit | Seven canonical fixture callbacks; consumers replace all callbacks to prove their domain paths |
+| testing | createContractFixtures | consumer-testkit | Eight fixture callbacks: seven canonical library controls and empty `default-level-inline` evidence that reports every unproven query command; consumers replace all callbacks to prove their domain paths |
 | testing | expectDisclosureParity | consumer-testkit | Caller-supplied projection inventories plus typed disclosure exceptions; one failure lists every mismatched command's field differences; final byte bound always applies |
 | testing | expectLazy | consumer-testkit | Declaration/help import laziness; consumer cases |
 
@@ -68,7 +69,7 @@ policy resolver or artifact writer exists.
 | runners | HandlerContext, HandlerInput, HandlerModule, MutationHandler, MutationModule, ReadHandler, WriteHandler, PayloadHandlerInput, PayloadReadHandler, PayloadReadModule | execution-lifecycle |
 | results | AnyCommitReport, AnyEnvelope, AnyFailure, AnyResult, AnySuccess, CliError, CommitReport, Effect, Envelope, ErrorCatalog, ErrorDefinitions, FamilyCode, KernelCode, ErrorOptions, ExitClass, ExitCode, Failure, Issue, OperationEffect, SuccessfulEffect, WriteEffect, OperationOutcome, CompactRecovery, ReportedRecovery, UnknownAcknowledgment, RecoveryReference, ResponseError, SecondaryFailure, Preparation, Prepared, Result, Success | kernel-values owns constructors/catalog/recovery; execution-lifecycle owns preparation/provenance; response-assembly owns envelopes/classification |
 | disclosure | AnyPayload, AnyBinaryArtifactRequest, BinaryArtifactRequest, ArtifactManifest, ArtifactPolicy, Elision, ResolvedArtifactPolicy, Omission, Page, Payload, Total | page-disclosure (page/omission/elision); artifact-delivery (policy/request/manifest); response-assembly (payload) |
-| runtime host/context | Environment, Host, ContextProvider, ContextProviders, SelectedContext, InputFileSource, PostOperationContext, GuidanceProvider, ArtifactPolicySource, CliOptions, Cli, RunRequest, ResolvedRunRequest, RenderedText, RunResult | node-host (capabilities); execution-lifecycle (acquisition/lifetime and immutable nonsecret file origins); runtime-composition (wiring); artifact-delivery (bounded RenderedText/RunResult) |
+| runtime host/context | Environment, Host, ContextProvider, ContextProviders, SelectedContext, InputFileSource, PostOperationContext, GuidanceProvider, ArtifactPolicySource, CliOptions, SpillEvent, SpillSink, Cli, RunRequest, ResolvedRunRequest, RenderedText, RunResult | node-host (capabilities); execution-lifecycle (acquisition/lifetime and immutable nonsecret file origins); runtime-composition (wiring); artifact-delivery (bounded RenderedText/RunResult) |
 | runtime help/reference | HelpContextProvider, HelpContext, DocumentationRoot, HelpFlag, HelpArgument, HelpNode, ReferenceIssue, ReferenceValidation, ReferenceHost, ReferenceOptions, ReferenceSelection, ReferenceWriteResult | help-reference |
 | guidance | Hint, Instruction, RuleId, Reminder, ReminderList, HandlerGuidance, FinalGuidance, WireGuidance, ReminderRuleDefinition, ReminderRule, SteeringDefinition, SteeringRule, GuidanceRule, ConflictingInstruction, GuidanceConflict, GuidanceEvent, GuidanceEventSink, RuleRegistration, RuleFiring, ConflictEvent, FiringSink, ConflictSink, GuidanceProvenance, GuidanceCandidate, EvaluatedGuidance, GuidanceEvaluation | guidance-candidates owns rules/evaluation; response-assembly owns final selection; kernel-values owns bounded hint/instruction constructors |
 | testing host | HostCall, TestHost | node-host owns implemented file/clock/sleep capabilities and recording; consumer-testkit consumes them |
@@ -102,13 +103,15 @@ readonly JSON projection passed to `runner` and `writeRunner` text callbacks.
 | internal/invocations: validationWriteHint(registry,parsedInvocation) → Hint \| undefined | registry-parser | runtime-composition after a successful twin, before arbitration | Rebound, reparsed faithful replay of original inputs as the write; omitted for stdin, supplied secrets, nonempty passthrough or an oversized reference |
 | internal/help: referencePaths(cli,selection) | help-reference | reference rendering and validation | Full registry or selected leaves plus generated twins, ancestors and root; refuses roots, groups and unknown paths |
 | internal/runtime: runProduction(cli,request,{ format? }) | runtime-composition | runCli; runForTest with a requested format | One pipeline; a selected format changes only the final representation |
-| internal/artifacts: writeArtifact | artifact-delivery | internal/artifacts deliver and deliverBinary | One atomic writer for spill/out/binary; canonical roots, symlinks, collisions, actual hash/bytes |
+| internal/artifacts: writeArtifact | artifact-delivery | internal/artifacts deliver and deliverBinary | One atomic writer for spill/out/binary; canonical roots, symlinks, a caller-named destination replaced and a content-addressed one reused or refused, actual hash/bytes |
+| internal/input-model: artifactEligible(spec, level) | registry-parser | checkCaller | The one test for a planned large selection: declared `output`, or a selected artifact-eligible level; only such a selection saves text with `--out` |
 | internal/artifacts: deliverBinary | artifact-delivery | internal/artifacts deliver | Finite request always becomes artifact; no inline/raw-stream path |
 | internal/response: arbitrate(ArbitrationInput) → ArbitratedGuidance | response-assembly | runtime-composition | Sole handler + local/authoritative candidate arbiter; handler hint, then rule hint, then optional generated fallback; required conflict sink |
 | internal/response: assembleResponse(execution,options) → AssembledResponse | response-assembly | runtime-composition invokes; artifact-delivery consumes result | Central doctor, primary/secondary precedence and rendered primary text; retained effect/recovery and selected structured guidance; no final byte-bound claim |
 | internal/response: AssembledResponse | response-assembly | internal/artifacts deliver | Branded envelope + primary text + structured guidance + optional separate binary request; sufficient retained facts for bounded fallback without another arbitration |
 | internal/artifacts: validateOutputBudget(budget?) → Bytes | artifact-delivery | runtime-composition before execution | Default 32768; reject configured budgets below 8192 before handlers/context acquisition |
-| internal/artifacts: deliver(AssembledResponse,options) → RunResult | artifact-delivery | runtime-composition for every response class | Combined-stream serialized UTF-8 bound, inline/spill/out/binary selection, lazy policy preparation, spill metadata, truthful manifests, emergency fallback and final bounded RunResult construction |
+| internal/response: textSections(response) → { lead, body, trail } | response-assembly | renderResponse; internal/artifacts deliver | One text line layout; `body` (primary text, a failure's issues and details) is the only part delivery may cut |
+| internal/artifacts: deliver(AssembledResponse,options) → RunResult | artifact-delivery | runtime-composition for every response class | Combined-stream serialized UTF-8 bound, inline/spill/out/binary selection, lazy policy preparation, spill metadata, truthful manifests, a bounded text excerpt between partial-output notices (head, or tail for outcome commands) unless the caller selected an artifact-eligible level, `--out` or a binary export, the command's failure detail limit, emergency fallback and final bounded RunResult construction |
 | internal/brand: Brand | kernel-values and owning validated boundaries | all owners | Unexported unique symbol; brands only after runtime checks |
 
 The erased runner's renderer is private state retained by execution-lifecycle's

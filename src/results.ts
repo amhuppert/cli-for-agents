@@ -28,6 +28,8 @@ export const protocolLimits = Object.freeze({
   errorDetailLines: 4, errorDetailBytes: 2048,
   /** A command's payload examples together, so help with them stays inline. */
   payloadExamples: 4096,
+  /** Bytes fitPage leaves for the envelope, guidance and outcome around a page. */
+  pageReserve: 4096,
 } as const);
 export type FamilyCode<D extends ErrorDefinitions> = (keyof D & string) | KernelCode;
 export type Effect = "read" | "write";

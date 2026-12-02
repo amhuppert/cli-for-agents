@@ -4,6 +4,7 @@ import type { Flag } from "../input.js";
 import { checkCaller, checkFlags, checkPath, inputModel } from "./input-model.js";
 import type { InputModel } from "./input-model.js";
 import { assertFields, assertIdentifier, assertRecord, assertText, frozenJson } from "./validation.js";
+import { bytes } from "../values.js";
 
 type Metadata = Pick<CommandSpec, "path" | "summary" | "description" | "related" | "skills" | "sections" | "dynamicHelp">;
 export type CommandData = { readonly family: object; readonly model: InputModel; readonly examples: readonly object[]; readonly handler: () => Promise<unknown> };
@@ -65,7 +66,7 @@ export function makeFamily<Contexts, D extends ErrorDefinitions, G extends Reado
   const globalFlags = frozenJson(options.globalFlags); checkFlags(globalFlags);
   const defineCommand: CommandBuilder<Contexts, D, G> = (spec, binding) => {
     const snapshot = frozenJson(spec); assertRecord(snapshot);
-    assertFields(snapshot, ["path", "summary", "description", "requires", "effects", "args", "flags"], ["related", "skills", "sections", "dynamicHelp", "passthrough", "output", "payload", "levels", "presentation"]);
+    assertFields(snapshot, ["path", "summary", "description", "requires", "effects", "args", "flags"], ["related", "skills", "sections", "dynamicHelp", "passthrough", "output", "payload", "levels", "presentation", "failureDetail"]);
     checkMetadata(snapshot);
     if (snapshot.requires !== "none") checkPath(snapshot.requires);
     if (!["read", "write"].includes(snapshot.effects)) throw new TypeError("Invalid command effects.");
@@ -73,6 +74,10 @@ export function makeFamily<Contexts, D extends ErrorDefinitions, G extends Reado
       || snapshot.effects === "write" && snapshot.presentation !== "outcome")) throw new TypeError("Invalid command presentation.");
     if (snapshot.output !== undefined && snapshot.output !== "binary" && snapshot.output !== "artifact-eligible") throw new TypeError("Invalid output kind.");
     if (snapshot.passthrough !== undefined && snapshot.passthrough !== true) throw new TypeError("Invalid passthrough marker.");
+    if (snapshot.failureDetail !== undefined) {
+      assertRecord(snapshot.failureDetail); assertFields(snapshot.failureDetail, ["maxBytes"]);
+      bytes(snapshot.failureDetail.maxBytes);
+    }
     if (typeof binding.handler !== "function") throw new TypeError("Expected lazy handler function.");
     const model = inputModel(snapshot, globalFlags);
     const examples = frozenJson(binding.examples);

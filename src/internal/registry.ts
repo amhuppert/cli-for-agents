@@ -11,7 +11,7 @@ import { invocationArgv, makeInvocation, referenceTokens } from "./invocations.j
 import { assertInvocation, assertSerializedLimit, assertText, frozenJson, serializedJson } from "./validation.js";
 import { protocolLimits } from "../results.js";
 import type { InputModel } from "./input-model.js";
-import { InputValidationError, scalar } from "./input-model.js";
+import { InputValidationError, UsageIssuesError, scalar } from "./input-model.js";
 
 /** Owns the graph, family identity, doctor, input inventories and reference shapes. */
 export type Registry<Contexts = never, Code extends string = string, G extends Readonly<Record<string, Flag>> = {}> = Brand<"Registry", {
@@ -40,6 +40,7 @@ export function register<Contexts, D extends ErrorDefinitions, G extends Readonl
   if (!options.contexts || typeof options.contexts !== "object" || Object.hasOwn(options.contexts, "none")) throw new TypeError("Invalid context providers.");
   for (const provider of Object.values(options.contexts)) if (typeof provider !== "function") throw new TypeError("Invalid context provider.");
   if (!options.output || !options.output.artifacts) throw new TypeError("Explicit artifact policy is required.");
+  if (options.output.spillSink !== undefined && typeof options.output.spillSink !== "function") throw new TypeError("A spill sink must be a function.");
   if (options.documentation) assertText(options.documentation.directory);
   if (options.guidance && (typeof options.guidance.load !== "function" || typeof options.guidance.conflictSink !== "function")) throw new TypeError("Guidance requires a lazy source and conflict sink.");
   const nodes: Record<string, RegistryNode> = Object.create(null);
@@ -96,12 +97,12 @@ function checkReadReference(nodes: Readonly<Record<string, RegistryNode>>, refer
   if (parsed.kind !== "leaf" || parsed.node !== nodes[reference.path]) throw new TypeError(`${unresolved}.`);
 }
 export function resolve<Contexts, Code extends string, G extends Readonly<Record<string, Flag>>>(
-  registry: Registry<Contexts, Code, G>, argv: readonly string[],
+  registry: Registry<Contexts, Code, G>, argv: readonly string[], selection: { readonly json?: boolean } = {},
 ): Resolution<Contexts, Code, G> {
   const state = registryState(registry);
   let format: FormatObservation = { json: false, explicitJson: undefined };
   try {
-    const resolved = parseTokens(state.nodes, argv, observed => { format = observed; });
+    const resolved = parseTokens(state.nodes, argv, observed => { format = observed; }, selection.json);
     if (resolved.kind === "offline") return resolved;
     const command = resolved.node.command!;
     checkMembership(registry, command);
@@ -111,7 +112,8 @@ export function resolve<Contexts, Code extends string, G extends Readonly<Record
     return { kind: "leaf", invocation, explicitJson: resolved.explicitJson };
   } catch (error) {
     if (!(error instanceof TypeError)) throw error;
-    return { kind: "invalid", ...format, issues: [error instanceof InputValidationError ? error.issue : { code: "invalid_value", message: error.message }] };
+    return { kind: "invalid", ...format, issues: error instanceof UsageIssuesError ? error.issues
+      : [error instanceof InputValidationError ? error.issue : { code: "invalid_value", message: error.message }] };
   }
 }
 /** Static projections and lazy binding lookup for help, execution and composition. */

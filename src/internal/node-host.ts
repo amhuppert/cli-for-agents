@@ -88,7 +88,8 @@ export async function createNodeHost(): Promise<Host> {
             // Let the OS supply its native ENOTDIR error.
             await fs.lstat(`${candidate}${path.sep}.`);
           }
-          current = candidate;
+          // The on-disk spelling: a case-insensitive volume must not make one entry look like two.
+          current = await fs.realpath(candidate);
         }
       } catch (error) {
         if (!hasCode(error, "ENOENT")) throw error;
@@ -145,7 +146,7 @@ export async function createNodeHost(): Promise<Host> {
         }
       },
       async writeAtomic(input, data, collision) {
-        if (collision !== "reuse-identical-or-refuse") throw new TypeError("Unsupported collision policy");
+        if (collision !== "reuse-identical-or-refuse" && collision !== "replace") throw new TypeError("Unsupported collision policy");
         const snapshot = new Uint8Array(data);
         const destination = await canonicalPath(input);
         if (destination.endsWith(path.sep)) throw Object.assign(new Error("EISDIR"), { code: "EISDIR" });
@@ -156,7 +157,14 @@ export async function createNodeHost(): Promise<Host> {
           const handle = await fs.open(staged, "wx", 0o600);
           try { await handle.writeFile(snapshot); await handle.sync(); }
           finally { await handle.close(); }
-          try { await fs.link(staged, destination); }
+          if (collision === "replace") {
+            // Replace only a regular file: rename would also replace a FIFO or socket.
+            let existing: import("node:fs").Stats | undefined;
+            try { existing = await fs.lstat(destination); } catch (error) { if (!hasCode(error, "ENOENT")) throw error; }
+            if (existing?.isDirectory()) throw Object.assign(new Error("EISDIR"), { code: "EISDIR" });
+            if (existing && !existing.isFile()) throw collisionError();
+            await fs.rename(staged, destination);
+          } else try { await fs.link(staged, destination); }
           catch (error) {
             if (!hasCode(error, "EEXIST")) throw error;
             if (!(await fs.lstat(destination)).isFile()) throw collisionError();

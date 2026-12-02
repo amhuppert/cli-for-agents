@@ -159,3 +159,9 @@ export function assertInvocation(value: unknown, effect?: "read"): asserts value
     }
   }
 }
+
+/** A primary line that could be read as a delivery-owned label gains a "| " prefix. */
+export function neutralizeReservedLabels(value: string): string {
+  // Each physical line on its own: leading blanks never cross a newline into the next line.
+  return value.replace(/(^|\n)(?=[^\S\n]*(?:outcome|hint|reminder|instruction|error|issue|why|doctor(?: argv)?|continuation(?: argv)?|secondary|effect|recovery|details|notice|artifact):)/gi, "$1| ");
+}

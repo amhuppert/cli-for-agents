@@ -90,14 +90,19 @@ export function makeTestHost(options: {
         const path = canonical(input);
         return files.has(path) ? "file" : directories.has(path) ? "directory" : "missing";
       },
-      async writeAtomic(input: string, data: Uint8Array, collision: "reuse-identical-or-refuse") {
+      async writeAtomic(input: string, data: Uint8Array, collision: "reuse-identical-or-refuse" | "replace") {
         record({ kind: "write", path: input });
-        if (collision !== "reuse-identical-or-refuse") throw new TypeError("Unsupported collision policy");
+        if (collision !== "reuse-identical-or-refuse" && collision !== "replace") throw new TypeError("Unsupported collision policy");
         if (!(data instanceof Uint8Array)) throw new TypeError("Expected file bytes");
         const snapshot = new Uint8Array(data);
         const path = canonical(input);
         if (path.endsWith("/")) throw fileError("EISDIR");
         if (!directories.has(parent(path))) throw fileError("ENOENT");
+        if (collision === "replace") {
+          if (directories.has(path)) throw fileError("EISDIR");
+          files.set(path, snapshot);
+          return;
+        }
         if (directories.has(path)) throw collisionError();
         const existing = files.get(path);
         if (existing && !sameBytes(existing, snapshot)) throw collisionError();

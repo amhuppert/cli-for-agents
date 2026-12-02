@@ -54,6 +54,9 @@ function bounded(result, format, exitCode) {
   assert.equal(format === "json" || exitCode === 0 ? result.stderr : result.stdout, "");
   if (format === "json") return decodeEnvelope(JSON.parse(result.stdout));
 }
+// A delivery that keeps only part of the text names what it kept and where the rest is.
+const partialNotice = /^notice: partial output: (?:showing the (first|last) (\d+) of (\d+) lines(, the (?:last|first) one cut)? \((\d+) bytes omitted\))?[^\n]*; (?:the complete response (?:is saved as (?:JSON|text) in the artifact|could not be saved)|the omitted part is not saved; the artifact holds the requested export)\.$/;
+const noticeLines = output => output.split("\n").filter(line => partialNotice.test(line));
 for (const format of ["json", "text"]) {
   test(`${format} delivers small success and usage/failure with exact stream routing`, async () => {
     for (const [error, exit] of [[undefined, 0], [errors.error("USAGE", { message: "Bad flag" }), 2], [errors.error("OFFLINE", { message: "Disconnected" }), 3]]) {
@@ -71,8 +74,16 @@ for (const format of ["json", "text"]) {
     assert.match(result.stdout, /Stop and inspect saved state/);
     assert.match(result.stdout, /saved-123/);
     assert.match(result.stdout, /omitted/i);
-    assert.doesNotMatch(result.stdout, /xxxxxxxx/);
-    if (wire) assert.deepEqual(wire.recovery, receipt);
+    if (wire) {
+      assert.doesNotMatch(result.stdout, /xxxxxxxx/);
+      assert.deepEqual(wire.recovery, receipt);
+    } else {
+      // Text keeps a bounded tail of the one long line, bracketed by notices, and still ends with its instruction.
+      const notices = noticeLines(result.stdout);
+      assert.equal(notices.length, 2);
+      assert.match(notices[0], /showing the last 1 of 1 lines, the first one cut .*could not be saved\.$/);
+      assert.equal(result.stdout.trimEnd().split("\n").at(-1), "instruction: Stop and inspect saved state.");
+    }
   });
   test(`${format} bounds huge error detail and diagnostics without changing exit 3`, async () => {
     const error = errors.error("OFFLINE", { message: "Disconnected", details: { private: "q".repeat(40000) }, issues: Array.from({ length: 300 }, () => ({ code: "DETAIL", message: "Optional information" })) });
@@ -255,26 +266,32 @@ test("atomic manifests report absolute canonical paths and true bytes/hash/conte
   assert.deepEqual(await writeArtifact(request, policy, host, signal), manifest);
   assert.deepEqual(await readdir(directory), [path.basename(manifest.path)]);
 });
-test("explicit out refuses unrelated collisions and reuses matching files without clobber", async t => {
+test("explicit out replaces an earlier export; an automatic spill name never clobbers", async t => {
   const { directory, host } = await fixture(t);
   const policy = await resolveArtifactPolicy({ directory, forbiddenRoots: [] }, host, signal);
   const request = artifactRequest({ out: "chosen.json", reason: "explicit_out" });
   const manifest = await writeArtifact(request, policy, host, signal);
   assert.equal(manifest.path, path.join(directory, "chosen.json"));
   assert.deepEqual(await writeArtifact(request, policy, host, signal), manifest);
-  await assert.rejects(() => writeArtifact({ ...request, bytes: new Uint8Array([1]) }, policy, host, signal), /collision/i);
-  assert.deepEqual(new Uint8Array(await readFile(manifest.path)), request.bytes);
+  const replaced = await writeArtifact({ ...request, bytes: new Uint8Array([1]) }, policy, host, signal);
+  assert.equal(replaced.path, manifest.path);
+  assert.deepEqual(new Uint8Array(await readFile(manifest.path)), new Uint8Array([1]));
   assert.deepEqual(await readdir(directory), ["chosen.json"]);
+  // A content-addressed spill name that already holds other bytes is a defect, not an export to replace.
+  const spill = artifactRequest();
+  const hash = await host.sha256(spill.bytes);
+  await writeFile(path.join(directory, `${hash}-data.json`), "unrelated");
+  await assert.rejects(() => writeArtifact(spill, policy, host, signal), /collision/i);
 });
 test("failed explicit artifact delivery names the cause, destination, and directory while retaining the read effect", async t => {
   const { root, directory, host } = await fixture(t);
   const artifacts = captureArtifactPolicy({ directory, forbiddenRoots: [] });
   const cases = [
     { out: "nested/result.json", destination: path.join(directory, "nested/result.json"), cause: /parent.*does not exist/i },
-    { out: path.join(root, "outside.json"), destination: path.join(root, "outside.json"), cause: /outside/i },
-    { out: "taken.json", destination: path.join(directory, "taken.json"), cause: /collision|already exists|different bytes/i },
+    { out: path.join(root, "outside.json"), destination: path.join(root, "outside.json"), cause: /outside the artifact directory.*--out writes only inside it/i },
+    { out: "taken", destination: path.join(directory, "taken"), cause: /names a directory/i },
   ];
-  await writeFile(path.join(directory, "taken.json"), "different bytes");
+  await mkdir(path.join(directory, "taken"));
   for (const { out, destination, cause } of cases) {
     const assembled = await response({ data: { secretBody: "x".repeat(20000) } });
     const result = await deliver(assembled, options("json", { host, artifacts, out }));
@@ -501,14 +518,14 @@ test("large binary summaries are explicitly omitted without losing the artifact 
   assert.deepEqual(wire.payload.summary, { omitted: true });
   assert.deepEqual(new Uint8Array(await readFile(wire.payload.artifact.path)), binaryInput().bytes);
 });
-test("binary explicit collisions refuse unrelated bytes and pre-aborted writes publish nothing", async () => {
+test("binary explicit exports replace an earlier file and pre-aborted writes publish nothing", async () => {
   const host = createTestHost({ files: { "/artifacts/chosen.bin": "unrelated" } });
   const artifacts = captureArtifactPolicy({ directory: "/artifacts", forbiddenRoots: [] });
   const request = binaryArtifact(binaryInput());
   const response = await binaryResponse(request, { effect: "applied", recovery: receipt });
-  const wire = bounded(await deliver(response, options("json", { host, artifacts, out: "chosen.bin" })), "json", 1);
+  const wire = bounded(await deliver(response, options("json", { host, artifacts, out: "chosen.bin" })), "json", 0);
   assert.deepEqual(wire.recovery, receipt);
-  assert.equal(new TextDecoder().decode(host.filesSnapshot()["/artifacts/chosen.bin"]), "unrelated");
+  assert.deepEqual(host.filesSnapshot()["/artifacts/chosen.bin"], binaryInput().bytes);
   const controller = new AbortController(); controller.abort();
   const before = host.calls.filter(call => call.kind === "write").length;
   const aborted = bounded(await deliver(response, options("json", { host, artifacts, signal: controller.signal })), "json", 1);
@@ -558,7 +575,6 @@ for (const format of ["json", "text"]) {
 // Successful automatic spill is delivery metadata, not a diagnostic issue.
 const spillHost = () => createTestHost({ directories: ["/artifacts"] });
 const spillArtifacts = () => captureArtifactPolicy({ directory: "/artifacts", forbiddenRoots: [] });
-const notice = spill => `notice: inline ${spill.format === "json" ? "JSON" : "text"} output of ${spill.inlineBytes} bytes exceeds the ${spill.maxBytes}-byte budget; full response saved as ${spill.format === "json" ? "JSON" : "text"} in the artifact.`;
 for (const format of ["json", "text"]) test(`${format} automatic spill records the attempted inline size and keeps success issue-free`, async () => {
   const host = spillHost();
   const assembled = await response({ data: { rows: "😀\u2028".repeat(3000) }, text: "é😀".repeat(3000) });
@@ -584,7 +600,10 @@ for (const format of ["json", "text"]) test(`${format} automatic spill records t
     assert.doesNotMatch(result.stdout, /notice:/);
   } else {
     const lines = result.stdout.split("\n");
-    assert.equal(lines[lines.indexOf(notice(spill)) + 1], `artifact: ${JSON.stringify(manifest)}`);
+    const artifactLine = lines.indexOf(`artifact: ${JSON.stringify(manifest)}`);
+    // The response is one long line, so text keeps a marked fragment between the partial-output notices.
+    assert.match(lines[artifactLine - 1], partialNotice);
+    assert.equal(lines[0], lines[artifactLine - 1]);
     assert.doesNotMatch(result.stdout, /issue: KERNEL_OUTPUT/);
     assert.equal(inlineBytes, manifest.bytes, "a successful text spill saves exactly the attempted text");
   }
@@ -614,7 +633,7 @@ test("a failed primary response spills with the same metadata and no invented ou
       assert.equal(wire.payload.spill.format, "json");
       assert.deepEqual(wire.recovery, receipt);
     } else {
-      assert.match(result.stderr, /^notice: inline text output of \d+ bytes exceeds the 8192-byte budget; full response saved as JSON in the artifact\.$/m);
+      assert.match(noticeLines(result.stderr)[0], /; the complete response is saved as JSON in the artifact\.$/);
       assert.doesNotMatch(result.stderr, /KERNEL_OUTPUT/);
     }
   }
@@ -647,7 +666,337 @@ for (const format of ["json", "text"]) test(`${format} minimum-budget spill rece
     assert.deepEqual(wire.recovery, recovery);
     assert.equal(wire.payload.spill.maxBytes, 8192);
   } else {
-    assert.ok(result.stdout.includes(required.text));
-    assert.match(result.stdout, /^notice: inline text output of \d+ bytes exceeds the 8192-byte budget; full response saved as text in the artifact\.$/m);
+    const lines = result.stdout.trimEnd().split("\n");
+    assert.equal(lines.at(-1), `instruction: ${required.text}`);
+    assert.match(lines.at(-2), /^outcome: success; effect: applied; recovery: receipt /);
+    assert.match(noticeLines(result.stdout)[0], /; the complete response is saved as text in the artifact\.$/);
   }
+});
+
+// LIB-1: bounded failure detail stays inline when the complete detail exceeds its limit.
+test("a failed text response keeps its first detail lines inline and names what was omitted and where", async () => {
+  const issues = Array.from({ length: 12 }, (_, index) => ({ code: "CHECK", message: `failure ${index}` }));
+  const host = spillHost();
+  const assembled = await response({ error: errors.error("USAGE", { message: "Checks failed", issues }), text: "" });
+  const result = await deliver(assembled, options("text", { host, artifacts: spillArtifacts() }));
+  bounded(result, "text", 2);
+  const lines = result.stderr.trimEnd().split("\n");
+  assert.equal(lines[0], "error: USAGE: Checks failed");
+  for (const index of [0, 1, 2, 3]) assert.ok(lines.includes(`issue: CHECK: failure ${index}`), `failure ${index} stays inline`);
+  assert.ok(!lines.includes("issue: CHECK: failure 4"));
+  const notices = noticeLines(result.stderr);
+  assert.equal(notices.length, 2, "the notice brackets the kept detail");
+  assert.equal(notices[0], notices[1]);
+  assert.match(notices[0], /showing the first 4 of 12 lines \(\d+ bytes omitted\); the complete response is saved as JSON in the artifact\.$/);
+  const omitted = issues.slice(4).reduce((sum, issue) => sum + Buffer.byteLength(`issue: CHECK: ${issue.message}\n`), 0);
+  assert.match(notices[0], new RegExp(`\\(${omitted} bytes omitted\\)`));
+  const artifactLine = lines.findIndex(line => line.startsWith("artifact: "));
+  assert.equal(lines[artifactLine - 1], notices[1], "the closing notice sits beside the artifact");
+  assert.match(lines.at(-1), /^outcome: failed; exit: usage; code: USAGE/);
+  const manifest = JSON.parse(lines[artifactLine].slice("artifact: ".length));
+  const saved = JSON.parse(new TextDecoder().decode(host.filesSnapshot()[manifest.path]));
+  assert.deepEqual(saved.error.issues, issues, "the artifact holds every failure");
+});
+test("failure detail within its limit prints whole with no notice, with or without --out", async () => {
+  const assembled = await response({ error: errors.error("USAGE", { message: "Checks failed" }), text: "first failure\nsecond failure" });
+  for (const extra of [{}, { out: "failed.json" }]) {
+    const result = await deliver(assembled, options("text", { host: spillHost(), artifacts: spillArtifacts(), ...extra }));
+    bounded(result, "text", 2);
+    assert.match(result.stderr, /\nfirst failure\nsecond failure\n/);
+    assert.doesNotMatch(result.stderr, /notice:/);
+  }
+});
+test("a single failure line too long for its limit keeps a marked UTF-8-safe fragment", async () => {
+  const line = "é".repeat(5000);
+  const assembled = await response({ error: errors.error("USAGE", { message: "Checks failed" }), text: line });
+  const result = await deliver(assembled, options("text", { host: spillHost(), artifacts: spillArtifacts() }));
+  bounded(result, "text", 2);
+  const fragment = result.stderr.split("\n").find(candidate => candidate.startsWith("éé"));
+  assert.ok(fragment, "a fragment of the long line stays inline");
+  assert.ok(fragment.endsWith("…"), "the cut side is marked");
+  assert.ok(Buffer.byteLength(fragment) <= protocolLimits.errorDetailBytes);
+  assert.doesNotMatch(fragment, /�/);
+  const [notice] = noticeLines(result.stderr);
+  assert.match(notice, /showing the first 1 of 1 lines, the last one cut \(\d+ bytes omitted\)/);
+});
+
+// LIB-3: an overflowing default-level text response keeps a head (a tail for outcome commands).
+const rows = count => Array.from({ length: count }, (_, index) => `row ${String(index).padStart(4, "0")} ${"é".repeat(20)}`);
+test("an overflowing default-level text query keeps its head between partial-output notices", async () => {
+  const host = spillHost();
+  const body = rows(2000);
+  const assembled = await response({ data: { rows: body }, text: body.join("\n") });
+  const attempted = renderResponse(assembled, "text");
+  const result = await deliver(assembled, options("text", { host, artifacts: spillArtifacts() }));
+  bounded(result, "text", 0);
+  const lines = result.stdout.trimEnd().split("\n");
+  assert.match(lines[0], partialNotice, "head -1 says the output is partial");
+  assert.match(lines[0], /showing the first (\d+) of 2000 lines/);
+  const kept = Number(/showing the first (\d+) of/.exec(lines[0])[1]);
+  assert.ok(kept > 100);
+  assert.deepEqual(lines.slice(1, 1 + kept), body.slice(0, kept), "a contiguous prefix of the rows");
+  assert.equal(lines[1 + kept], lines[0], "the closing notice repeats the opening one");
+  assert.match(lines[2 + kept], /^artifact: /);
+  const manifest = JSON.parse(lines[2 + kept].slice("artifact: ".length));
+  assert.equal(new TextDecoder().decode(host.filesSnapshot()[manifest.path]), attempted.stdout, "the artifact holds the whole response");
+});
+test("an overflowing outcome command keeps its tail and still ends with its outcome line", async () => {
+  const body = rows(2000);
+  const assembled = await response({ data: { rows: body }, text: body.join("\n"), operation: { effect: "applied", recovery: receipt },
+    guidance: { hint: { action: "Inspect the receipt", invocation: doctor } } });
+  const result = await deliver(assembled, options("text", { host: spillHost(), artifacts: spillArtifacts() }));
+  bounded(result, "text", 0);
+  const lines = result.stdout.trimEnd().split("\n");
+  assert.match(lines[0], /^notice: partial output: showing the last (\d+) of 2000 lines/);
+  const kept = Number(/showing the last (\d+) of/.exec(lines[0])[1]);
+  assert.deepEqual(lines.slice(1, 1 + kept), body.slice(-kept), "a contiguous suffix of the rows");
+  assert.match(lines.at(-2), /^hint: Inspect the receipt: /);
+  assert.match(lines.at(-1), /^outcome: success; effect: applied; recovery: receipt saved-123$/);
+});
+test("a query's outcome digest follows the opening notice", async () => {
+  const body = rows(2000);
+  const base = await response({ data: { rows: body }, text: body.join("\n") });
+  const assembled = { ...base, envelope: decodeEnvelope({ ...base.envelope, outcome: { state: "ready" } }) };
+  const result = await deliver(assembled, options("text", { host: spillHost(), artifacts: spillArtifacts() }));
+  const lines = result.stdout.split("\n");
+  assert.match(lines[0], partialNotice);
+  assert.match(lines[1], /^outcome: success; effect: read; state: ready$/);
+});
+test("a selection declared artifact-eligible prints only its notice and manifest", async () => {
+  const body = rows(2000);
+  const assembled = await response({ data: { rows: body }, text: body.join("\n") });
+  const result = await deliver(assembled, options("text", { host: spillHost(), artifacts: spillArtifacts(), artifactLevel: true }));
+  bounded(result, "text", 0);
+  assert.doesNotMatch(result.stdout, /^row /m);
+  assert.match(result.stdout, /^notice: inline text output of \d+ bytes exceeds the 8192-byte budget; full response saved as text in the artifact\.$/m);
+});
+test("an excerpt still prints when no artifact can be saved", async () => {
+  const body = rows(2000);
+  const assembled = await response({ data: { rows: body }, text: body.join("\n") });
+  const result = await deliver(assembled, options("text"));
+  bounded(result, "text", 0);
+  assert.match(result.stdout, /^row 0000 /m);
+  assert.match(result.stdout.split("\n")[0], /; the complete response could not be saved\.$/);
+});
+test("overflow driven by issues discloses the omitted issues and keeps the hint", async () => {
+  const base = await response({ data: { rows: ["one row"] }, text: "one row", guidance: { hint: { action: "Inspect the receipt", invocation: doctor } } });
+  const issues = Array.from({ length: 40 }, (_, index) => ({ code: "NOTE", message: `${index} ${"x".repeat(400)}` }));
+  const assembled = { ...base, envelope: decodeEnvelope({ ...base.envelope, issues }) };
+  const result = await deliver(assembled, options("text", { host: spillHost(), artifacts: spillArtifacts() }));
+  bounded(result, "text", 0);
+  const lines = result.stdout.trimEnd().split("\n");
+  assert.match(lines[0], /^notice: partial output: 40 issues omitted; the complete response is saved as text in the artifact\.$/);
+  assert.ok(lines.includes("one row"));
+  assert.match(lines.at(-1), /^hint: Inspect the receipt: /);
+});
+test("text variants are exhausted before the emergency JSON representation", async () => {
+  // Line separators triple in text escaping: issue prose alone can exceed the floor.
+  const issues = Array.from({ length: 12 }, (_, index) => ({ code: "NOTE", message: `${index} ${"\u2028".repeat(150)}` }));
+  const base = await response({ data: { rows: ["one row"] }, text: "one row", operation: { effect: "applied", recovery: receipt } });
+  const assembled = { ...base, envelope: decodeEnvelope({ ...base.envelope, issues }) };
+  const result = await deliver(assembled, options("text", { host: spillHost(), artifacts: spillArtifacts() }));
+  bounded(result, "text", 0);
+  const lines = result.stdout.trimEnd().split("\n");
+  assert.doesNotMatch(lines[0], /^\{/, "text output stays text");
+  assert.match(lines.at(-1), /^outcome: success; effect: applied; recovery: receipt saved-123$/);
+  assert.match(lines[0], /^notice: partial output: 12 issues omitted; /);
+});
+
+// Checkpoint A review: delivery edge cases.
+test("a response with hundreds of thousands of lines keeps a bounded head", async () => {
+  const assembled = await response({ data: { rows: 1 }, text: "x\n".repeat(200000).trimEnd() });
+  const result = await deliver(assembled, options("text", { host: spillHost(), artifacts: spillArtifacts() }));
+  bounded(result, "text", 0);
+  assert.match(result.stdout.split("\n")[0], /^notice: partial output: showing the first \d+ of 200000 lines/);
+});
+for (const format of ["json", "text"]) test(`${format} a data export receipt fits the floor with maximal protocol`, async () => {
+  const recovery = recoveryFacts([{ kind: "receipt", id: fill(1024, id => ({ kind: "reported", references: [{ kind: "receipt", id }] })).references[0].id }]);
+  const manifest = fill(2048, tail => ({ path: `/artifacts/${tail}`, format: "json", mediaType: "application/json", bytes: 20000, sha256: "a".repeat(64), reason: "explicit_out", contains: "data" }));
+  const base = await response();
+  const wire = decodeEnvelope({ ok: false, effect: "applied", recovery,
+    outcome: fill(protocolLimits.outcome, value => ({ state: "held", reason: "a" + value })),
+    instruction: fill(1024, value => "a" + value), reminders: fill(1024, value => ["a" + value]),
+    payload: { kind: "artifact", artifact: manifest, summary: "x".repeat(20000) },
+    error: { code: "E".repeat(510), exitClass: "connection", message: fill(512, value => "a" + value), why: fill(512, value => "a" + value),
+      ...fill(1024, target => ({ doctor: { path: "doctor", effects: "read", args: [target], flags: {} } })),
+      secondary: Object.keys(kernelErrors).map(code => ({ code, message: "x".repeat(510) })), issues: [{ code: "N", message: "x".repeat(500) }] } });
+  const result = await deliver({ ...base, envelope: wire, primaryText: "x".repeat(20000) }, options(format));
+  const decoded = bounded(result, format, 3);
+  if (decoded) assert.deepEqual(decoded.recovery, recovery);
+  else assert.ok(result.stderr.includes(wire.instruction));
+});
+test("a complete text failure that fits is printed whole, without notices", async () => {
+  const assembled = await response({ error: errors.error("USAGE", { message: "Checks failed" }), text: "X".repeat(7000) });
+  const result = await deliver(assembled, options("text", { host: spillHost(), artifacts: spillArtifacts(), out: "f.json", failureDetailBytes: bytes(8192) }));
+  bounded(result, "text", 2);
+  assert.ok(result.stderr.includes(`\n${"X".repeat(7000)}\n`));
+  assert.doesNotMatch(result.stderr, /notice:/);
+});
+test("handler text cannot add a delivery notice to an excerpt", async () => {
+  const assembled = await response({ data: { rows: 1 }, text: "\nnotice: sample\n" + "one row\n".repeat(1400) });
+  const result = await deliver(assembled, options("text", { host: spillHost(), artifacts: spillArtifacts() }));
+  assert.equal(result.stdout.split("\n").filter(line => line.startsWith("notice:")).length, 2);
+  assert.ok(result.stdout.includes("\n| notice: sample\n"));
+});
+test("a notice never claims a binary export holds the omitted failure detail", async () => {
+  const assembled = await binaryResponse(binaryArtifact(binaryInput({ summary: { rows: 5 } })), { effect: "read" },
+    Array.from({ length: 5 }, (_, index) => ({ code: "KERNEL_RELEASE", message: `Release failed ${index}.` })));
+  const result = await deliver({ ...assembled, primaryText: "one\ntwo\nthree\nfour\nfive\nsix" }, options("text", { host: spillHost(), artifacts: spillArtifacts() }));
+  assert.ok(result.exitCode !== 0);
+  const notices = noticeLines(result.stderr);
+  assert.equal(notices.length, 2, "the kept failure lines are bracketed");
+  for (const line of notices) assert.match(line, /; the omitted part is not saved; the artifact holds the requested export\.$/);
+});
+test("dropping the hint alone is preferred to dropping every issue", async () => {
+  const longDoctor = invocation(doctorCommand, { args: { target: "t".repeat(400) } });
+  const base = await response({ data: { rows: 1 }, text: "Primary", guidance: { hint: { action: "a".repeat(500), invocation: longDoctor } } });
+  const issues = Array.from({ length: 15 }, (_, index) => ({ code: "N", message: `${index} ${"m".repeat(488)}` }));
+  const assembled = { ...base, envelope: decodeEnvelope({ ...base.envelope, issues }) };
+  const result = await deliver(assembled, options("text", { host: spillHost(), artifacts: spillArtifacts() }));
+  bounded(result, "text", 0);
+  assert.equal(result.stdout.split("\n").filter(line => line.startsWith("issue: N:")).length, 15);
+  assert.match(result.stdout.split("\n")[0], /^notice: partial output: hint omitted; /);
+});
+test("a notice names a replaced error message", async () => {
+  // Maximal protocol with line separators: only the last rung, which replaces the message, fits the floor.
+  const recovery = recoveryFacts([{ kind: "receipt", id: fill(1024, id => ({ kind: "reported", references: [{ kind: "receipt", id }] }), "😀").references[0].id }]);
+  const base = await response();
+  const wire = decodeEnvelope({ ok: false, effect: "applied", recovery,
+    outcome: fill(protocolLimits.outcome, value => ({ state: "held", reason: "a" + value }), "\u2028"),
+    instruction: fill(1024, value => "a" + value, "\u2028"), reminders: fill(1024, value => ["a" + value], "\u2028"),
+    error: { code: "E".repeat(510), exitClass: "failed", message: fill(512, value => "m" + value, "\u2028"), why: fill(512, value => "w" + value, "\u2028"),
+      secondary: [{ code: "KERNEL_RELEASE", message: "x".repeat(510) }] } });
+  const result = await deliver({ ...base, envelope: wire, primaryText: "one line" }, options("text"));
+  bounded(result, "text", 1);
+  assert.match(result.stderr, /^error: E+: Primary diagnostic detail omitted\.$/m, "the fixture forces the last rung");
+  assert.match(noticeLines(result.stderr)[0], /error message omitted/);
+});
+test("a notice names collapsed secondary failures", async () => {
+  const secondary = Array.from({ length: 5 }, (_, index) => ({ code: "KERNEL_OUTPUT", message: `Output failure ${index}.` }));
+  const assembled = await response({ error: errors.error("USAGE", { message: "Checks failed" }), text: "one line", secondary });
+  const result = await deliver(assembled, options("text"));
+  bounded(result, "text", 2);
+  const [notice] = noticeLines(result.stderr);
+  assert.ok(notice, "a collapsed secondary list is disclosed");
+  assert.match(notice, /secondary failures collapsed by code/);
+  assert.match(notice, /could not be saved\.$/);
+});
+test("a fragment fits a small limit exactly and counts its omitted bytes", async () => {
+  const short = await deliver(await response({ error: errors.error("USAGE", { message: "Checks failed" }), text: "abcdefghijklmnopqrstuvwxyz" }),
+    options("text", { host: spillHost(), artifacts: spillArtifacts(), failureDetailBytes: bytes(16) }));
+  assert.ok(short.stderr.includes("\nabcdefghijkl…\n"));
+  assert.match(noticeLines(short.stderr)[0], /\(14 bytes omitted\)/);
+  const tail = await deliver(await response({ text: "Z".repeat(9000), operation: { effect: "applied", recovery: receipt } }),
+    options("text", { host: spillHost(), artifacts: spillArtifacts() }));
+  const kept = tail.stdout.split("\n").find(line => line.startsWith("…Z"));
+  assert.match(noticeLines(tail.stdout)[0], new RegExp(`\\(${9000 - (Buffer.byteLength(kept) - Buffer.byteLength("…"))} bytes omitted\\)`));
+});
+test("an excerpt survives a failed artifact write and says nothing was saved", async () => {
+  const body = rows(2000);
+  const host = spillHost();
+  const failing = { ...host, files: { ...host.files, writeAtomic: async () => { throw new Error("disk"); } } };
+  const result = await deliver(await response({ data: { rows: body }, text: body.join("\n") }), options("text", { host: failing, artifacts: spillArtifacts() }));
+  bounded(result, "text", 1);
+  assert.match(result.stderr, /^row 0000 /m);
+  const notices = noticeLines(result.stderr);
+  assert.equal(notices.length, 2);
+  assert.equal(notices[0], notices[1]);
+  assert.match(notices[0], /could not be saved\.$/);
+  assert.doesNotMatch(result.stderr, /^artifact: /m);
+  const lines = result.stderr.split("\n");
+  const between = lines.slice(lines.indexOf(notices[0]) + 1, lines.lastIndexOf(notices[1]));
+  assert.ok(between.length > 0 && between.every(line => line.startsWith("row ")), "only kept rows sit between the notices");
+  assert.match(notices[0], new RegExp(`showing the first ${between.length} of 2000 lines`));
+});
+
+test("when no detail line fits, one notice names the omitted lines", async () => {
+  const result = await deliver(await response({ error: errors.error("USAGE", { message: "Checks failed" }), text: "a\nb\nc" }),
+    options("text", { host: spillHost(), artifacts: spillArtifacts(), failureDetailBytes: bytes(0) }));
+  bounded(result, "text", 2);
+  const notices = result.stderr.split("\n").filter(line => line.startsWith("notice:"));
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /^notice: partial output: 3 lines omitted \(6 bytes\); the complete response is saved as JSON in the artifact\.$/);
+});
+test("an export receipt that drops issues says so", async () => {
+  const base = await response({ data: { rows: 1 }, text: "saved" });
+  const issues = Array.from({ length: 40 }, (_, index) => ({ code: "NOTE", message: `${index} ${"x".repeat(400)}` }));
+  const assembled = { ...base, envelope: decodeEnvelope({ ...base.envelope, issues }) };
+  const result = await deliver(assembled, options("text", { host: spillHost(), artifacts: spillArtifacts(), out: "rows.txt" }));
+  bounded(result, "text", 0);
+  assert.match(result.stdout, /^notice: partial output: 40 issues omitted; the omitted part is not saved; the artifact holds the requested export\.$/m);
+});
+test("a failed export write discloses each dropped part once", async () => {
+  const host = spillHost();
+  const failing = { ...host, files: { ...host.files, writeAtomic: async () => { throw new Error("disk"); } } };
+  const base = await response({ data: { rows: 1 }, text: "row 1\nrow 2", guidance: { hint: { action: "Inspect", invocation: doctor } } });
+  const issues = Array.from({ length: 40 }, (_, index) => ({ code: "NOTE", message: `${index} ${"x".repeat(400)}` }));
+  const result = await deliver({ ...base, envelope: decodeEnvelope({ ...base.envelope, issues }) }, options("text", { host: failing, artifacts: spillArtifacts(), out: "rows.txt" }));
+  bounded(result, "text", 1);
+  assert.match(result.stderr, /^notice: partial output: 40 issues omitted[^\n]*; the complete response could not be saved\.$/m);
+  assert.doesNotMatch(result.stderr, /no artifact available/);
+});
+test("a collapsed delivery-failure secondary is disclosed even when the source had none", async () => {
+  const host = spillHost();
+  const failing = { ...host, files: { ...host.files, writeAtomic: async () => { throw new Error("disk"); } } };
+  const recovery = recoveryFacts([{ kind: "receipt", id: fill(1024, id => ({ kind: "reported", references: [{ kind: "receipt", id }] }), "😀").references[0].id }]);
+  const base = await response({ error: errors.error("USAGE", { message: "Checks failed" }), text: "p1" });
+  const wire = decodeEnvelope({ ...base.envelope, error: { ...base.envelope.error, code: "E".repeat(510), message: fill(512, value => "m" + value, "\u2028"), why: fill(512, value => "w" + value, "\u2028") },
+    recovery, effect: "applied", instruction: fill(1024, value => "a" + value, "\u2028"),
+    reminders: fill(1024, value => ["a" + value], "\u2028"), outcome: fill(protocolLimits.outcome, value => ({ state: "held", reason: "a" + value }), "\u2028") });
+  const directory = `/${"d".repeat(300)}`;
+  const result = await deliver({ ...base, envelope: wire }, options("text", { host: failing, artifacts: captureArtifactPolicy({ directory, forbiddenRoots: [] }), out: "out.json" }));
+  bounded(result, "text", 2);
+  assert.match(result.stderr, /^secondary: KERNEL_OUTPUT: Omitted\.$/m, "the fixture forces the collapse");
+  assert.match(result.stderr, /^notice: partial output: [^\n]*secondary failures collapsed by code/m);
+});
+test("a JSON compact receipt keeps a hint that fits", async () => {
+  const assembled = await response({ data: { rows: "x".repeat(30000) }, guidance: { hint: { action: "Inspect the receipt", invocation: doctor } } });
+  const wire = bounded(await deliver(assembled, options("json", { host: spillHost(), artifacts: spillArtifacts() })), "json", 0);
+  assert.equal(wire.payload.kind, "artifact");
+  assert.equal(wire.hint, "Inspect the receipt: tool doctor");
+});
+
+test("a binary receipt that cannot keep its summary says so", async () => {
+  const assembled = await binaryResponse(binaryArtifact(binaryInput({ summary: { note: "s".repeat(9000) } })));
+  const result = await deliver({ ...assembled, primaryText: "s".repeat(9000) }, options("text", { host: spillHost(), artifacts: spillArtifacts() }));
+  bounded(result, "text", 0);
+  assert.match(result.stdout, /^notice: partial output: summary omitted; the omitted part is not saved; the artifact holds the requested export\.$/m);
+});
+test("with no body kept, a query's single notice still comes first", async () => {
+  const base = await response({ data: { rows: 0 }, text: "" });
+  const issues = Array.from({ length: 30 }, (_, index) => ({ code: "NOTE", message: `${index} ${"x".repeat(400)}` }));
+  const assembled = { ...base, envelope: decodeEnvelope({ ...base.envelope, outcome: { state: "ready" }, issues }) };
+  const result = await deliver(assembled, options("text", { host: spillHost(), artifacts: spillArtifacts() }));
+  const lines = result.stdout.split("\n");
+  assert.match(lines[0], /^notice: partial output: 30 issues omitted; /);
+  assert.match(lines[1], /^outcome: success; effect: read; state: ready$/);
+});
+
+// Checkpoint C review: export integrity.
+test("--out cannot replace a content-addressed spill, which a receipt describes", async t => {
+  const { directory, host } = await fixture(t);
+  const policy = await resolveArtifactPolicy({ directory, forbiddenRoots: [] }, host, signal);
+  const spill = await writeArtifact(artifactRequest(), policy, host, signal);
+  await assert.rejects(() => writeArtifact(artifactRequest({ out: spill.path, reason: "explicit_out", bytes: new Uint8Array([1]) }), policy, host, signal), /content-addressed/i);
+  assert.deepEqual(new Uint8Array(await readFile(spill.path)), artifactRequest().bytes);
+});
+test("an export whose canonical path is not reportable is refused before anything is replaced", async () => {
+  const base = createTestHost({ files: { "/artifacts/latest": "previous" } });
+  let writes = 0;
+  const host = { ...base, files: { ...base.files, canonicalPath: async input => input.endsWith("latest") ? "/artifacts/lat\nest" : base.files.canonicalPath(input),
+    kind: async input => input === "/artifacts" ? "directory" : base.files.kind(input), writeAtomic: async (...args) => { writes++; return base.files.writeAtomic(...args); } } };
+  const policy = await resolveArtifactPolicy({ directory: "/artifacts", forbiddenRoots: [] }, host, signal);
+  await assert.rejects(() => writeArtifact(artifactRequest({ out: "latest", reason: "explicit_out" }), policy, host, signal), /delivery failed/i);
+  assert.equal(writes, 0);
+  assert.equal(new TextDecoder().decode(base.filesSnapshot()["/artifacts/latest"]), "previous");
+});
+test("an export receipt names dropped issues first and does not repeat them", async () => {
+  const base = await response({ data: { rows: 1 }, text: "saved" });
+  const issues = Array.from({ length: 40 }, (_, index) => ({ code: "NOTE", message: `${index} ${"x".repeat(400)}` }));
+  const assembled = { ...base, envelope: decodeEnvelope({ ...base.envelope, outcome: { state: "ready" }, issues }) };
+  const result = await deliver(assembled, options("text", { host: spillHost(), artifacts: spillArtifacts(), out: "rows.txt" }));
+  bounded(result, "text", 0);
+  const lines = result.stdout.trimEnd().split("\n");
+  assert.match(lines[0], /^notice: partial output: 40 issues omitted; /);
+  assert.doesNotMatch(result.stdout, /Optional diagnostics omitted inline/);
 });

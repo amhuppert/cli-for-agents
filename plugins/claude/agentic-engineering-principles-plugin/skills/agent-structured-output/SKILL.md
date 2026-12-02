@@ -12,6 +12,8 @@ description: >-
 
 When an agent response drives workflow state, do not force the model to reason and format strict JSON in the same turn or cram reports into JSON strings. Offload substantive content to files, reduce the JSON response to a small flat manifest, and validate both at the boundary.
 
+Require structured output only for fields a consumer reads. A result nobody parses (a summary, optional notes) stays prose.
+
 ## The two-turn protocol
 
 Use two turns whenever structured output is load-bearing:

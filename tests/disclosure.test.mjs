@@ -114,3 +114,127 @@ test("elide refuses a write reveal, an invalid limit and non-JSON values", () =>
   assert.throws(() => elide({ value: undefined }, { maxBytes: bytes(64), reveal }), TypeError);
   assert.throws(() => elide("x", { maxBytes: bytes(64), reveal, extra: true }), TypeError);
 });
+
+// LIB-6: a page sized by its rendered UTF-8 bytes keeps its continuation inline.
+import { fitPage, protocolLimits } from "cli-for-agents";
+const { levels: _showLevels, ...showSpec } = spec;
+const show = family.defineCommand({ ...showSpec, path: "show", flags: {}, args: [{ name: "id", description: "ID", value: { kind: "string" } }] }, { ...binding, examples: [{ args: { id: "r1" }, why: "Inspect one record" }] });
+createCli({ name: "records-show", version: "1", family, commands: [read, show], contexts: {}, doctor: invocation(read, {}), output: { artifacts: { directory: "/a", forbiddenRoots: [] } } });
+const next = returned => invocation(read, { flags: { cursor: String(returned) } });
+const detail = row => invocation(show, { args: { id: row.id } });
+const longRows = (count, characters = 600) => Array.from({ length: count }, (_, index) => ({ id: `r${index}`, title: "😀".repeat(characters) }));
+const pageBytes = (value, text = data => JSON.stringify(data, null, 2)) => Math.max(Buffer.byteLength(JSON.stringify(value)), Buffer.byteLength(text(value)));
+test("fitPage keeps the rows that fit by UTF-8 bytes and continues after the last kept row", () => {
+  const rows = longRows(20);
+  const result = fitPage({ items: rows, total: unknown, more: false, reveal: next, detail, budget: bytes(8192) });
+  assert.ok(result.items.length >= 1 && result.items.length < 20, `kept ${result.items.length}`);
+  assert.deepEqual(result.items, rows.slice(0, result.items.length));
+  assert.equal(result.omission.truncated, true);
+  assert.deepEqual(result.omission.reveal, next(result.items.length));
+  assert.ok(pageBytes(result) <= 8192 - protocolLimits.pageReserve, "the page leaves its reserve for the envelope and guidance");
+  const oneMore = page({ items: rows.slice(0, result.items.length + 1), total: unknown, more: true, reveal: next(result.items.length + 1) });
+  assert.ok(pageBytes(oneMore) > 8192 - protocolLimits.pageReserve, "the page is the longest prefix that fits");
+  const longer = fitPage({ items: rows, total: unknown, more: false, reveal: next, detail, budget: bytes(8192 * 4) });
+  assert.ok(longer.items.length > result.items.length, "a larger budget holds more rows");
+});
+test("fitPage measures the command's own text rendering when it is larger than the JSON", () => {
+  const rows = longRows(20, 50);
+  const plain = fitPage({ items: rows, total: unknown, more: false, reveal: next, detail, budget: bytes(8192) });
+  const wide = data => data.items.map(row => `${row.id} ${"=".repeat(400)} ${row.title}`).join("\n");
+  const padded = fitPage({ items: rows, total: unknown, more: false, reveal: next, detail, budget: bytes(8192), text: wide });
+  assert.ok(padded.items.length < plain.items.length);
+  assert.ok(Buffer.byteLength(wide(padded)) <= 8192 - protocolLimits.pageReserve);
+});
+test("a row that cannot fit alone becomes an elision carrying its detail read", () => {
+  const rows = [{ id: "small", title: "a" }, { id: "huge", title: "😀".repeat(5000) }, { id: "after", title: "b" }];
+  const result = fitPage({ items: rows, total: { kind: "known", count: count(3) }, more: false, reveal: next, detail, budget: bytes(8192) });
+  assert.deepEqual(result.items[0], rows[0]);
+  assert.deepEqual(result.items[1], { elided: true, bytes: Buffer.byteLength(JSON.stringify(rows[1])), reveal: detail(rows[1]) });
+  assert.deepEqual(result.items[2], rows[2]);
+  assert.equal(result.omission.truncated, false);
+});
+test("a complete page that fits carries no continuation, and an empty page stays empty", () => {
+  let called = 0;
+  const counted = returned => { called++; return next(returned); };
+  const small = fitPage({ items: [{ id: "a", title: "x" }], total: unknown, more: false, reveal: counted, detail });
+  assert.deepEqual(small.omission, { truncated: false, returned: 1, total: unknown });
+  assert.equal(called, 0, "reveal is built only for a cut with rows remaining");
+  const empty = fitPage({ items: [], total: { kind: "known", count: count(0) }, more: false, reveal: counted, detail });
+  assert.deepEqual(empty.items, []);
+  assert.equal(empty.omission.truncated, false);
+  const more = fitPage({ items: [{ id: "a", title: "x" }], total: unknown, more: true, reveal: next, detail });
+  assert.deepEqual(more.omission.reveal, next(1));
+});
+test("fitPage refuses a budget under the floor and a write continuation", () => {
+  assert.throws(() => fitPage({ items: [], total: unknown, more: false, reveal: next, detail, budget: bytes(4096) }), /8192|budget/);
+  assert.throws(() => fitPage({ items: longRows(20), total: unknown, more: false, reveal: () => invocation(write, {}), detail, budget: bytes(8192) }), TypeError);
+});
+// Checkpoint B review: fitPage edge cases.
+test("fitPage builds only real continuations and never a non-advancing empty page", () => {
+  const rows = [{ id: "a", title: "x".repeat(3000) }, { id: "b", title: "y".repeat(3000) }];
+  const strict = returned => { if (returned >= rows.length) throw new Error("No row follows the last."); return next(returned); };
+  const result = fitPage({ items: rows, total: unknown, more: false, reveal: strict, detail, budget: bytes(8192) });
+  assert.deepEqual(result.items, rows.slice(0, 1));
+  assert.deepEqual(result.omission.reveal, next(1));
+  let called = 0;
+  const empty = fitPage({ items: [], total: unknown, more: true, reveal: returned => { called++; return next(returned); }, detail });
+  assert.deepEqual(empty, { items: [], omission: { truncated: false, returned: 0, total: unknown } });
+  assert.equal(called, 0);
+});
+test("fitPage keeps a whole terminal page that fits once an oversize row is elided", () => {
+  const rows = [...Array.from({ length: 4 }, (_, index) => ({ id: `r${index}`, title: "a".repeat(850) })), { id: "huge", title: "😀".repeat(20000) }];
+  const wide = returned => invocation(read, { flags: { cursor: `${returned}${"c".repeat(700)}` } });
+  const result = fitPage({ items: rows, total: unknown, more: false, reveal: wide, detail, budget: bytes(8192) });
+  assert.equal(result.items.length, 5);
+  assert.equal(result.omission.truncated, false);
+  assert.equal(result.items[4].elided, true);
+});
+test("fitPage measures text after reserved labels are neutralized", () => {
+  const rows = Array.from({ length: 6 }, (_, index) => ({ id: `r${index}` }));
+  // Each row prints 900 raw bytes but 1,100 once every "why:" line is prefixed "| ": four rows fit raw, three neutralized.
+  const render = data => data.items.map(row => Array.from({ length: 100 }, () => `why: ${row.id}`).join("\n")).join("\n");
+  const result = fitPage({ items: rows, total: unknown, more: false, reveal: next, detail, budget: bytes(8192), text: render });
+  const delivered = render(result).replace(/^why:/gm, "| why:");
+  assert.ok(Buffer.byteLength(delivered) <= 8192 - protocolLimits.pageReserve, `${Buffer.byteLength(delivered)} bytes`);
+});
+test("fitPage refuses a detail read too large to stand in for its row", () => {
+  const rows = [{ id: "huge", title: "😀".repeat(20000) }];
+  const long = row => invocation(show, { args: { id: `${row.id}${"k".repeat(2000)}` } });
+  assert.throws(() => fitPage({ items: rows, total: unknown, more: false, reveal: next, detail: long, budget: bytes(8192) }), /detail read/);
+});
+test("a first row whose page cannot fit with its continuation is elided", () => {
+  const rows = [{ id: "r0", title: "z".repeat(3000) }, { id: "r1", title: "z".repeat(3000) }];
+  const quoted = returned => invocation(read, { flags: { cursor: "'".repeat(900) + returned } });
+  const render = data => [...data.items.map(row => row.elided ? `${row.reveal.path} (${row.bytes} bytes)` : `${row.id} ${row.title}`),
+    ...(data.omission.truncated ? [`next: ${renderInvocation(data.omission.reveal, "records")}`] : [])].join("\n");
+  const result = fitPage({ items: rows, total: unknown, more: false, reveal: quoted, detail, budget: bytes(8192), text: render });
+  assert.equal(result.items[0].elided, true);
+  assert.ok(Buffer.byteLength(render(result)) <= 8192 - protocolLimits.pageReserve);
+});
+test("fitPage refuses a more marker that is not boolean", () => {
+  assert.throws(() => fitPage({ items: [{ id: "a" }], total: unknown, more: "false", reveal: next, detail }), TypeError);
+});
+test("fitPage finds a longer prefix that fits past a cut whose continuation is long", () => {
+  const rows = [1500, 1850, 200, 1200].map((size, index) => ({ id: `r${index}`, title: "a".repeat(size) }));
+  const varying = returned => invocation(read, { flags: { cursor: returned === 2 ? "c".repeat(900) : String(returned) } });
+  const result = fitPage({ items: rows, total: unknown, more: true, reveal: varying, detail, budget: bytes(8192) });
+  assert.equal(result.items.length, 3);
+});
+test("fitPage renders a few pages, not one per row, when many small rows fit", () => {
+  let renders = 0;
+  const rows = Array.from({ length: 2000 }, (_, index) => ({ id: index }));
+  fitPage({ items: rows, total: unknown, more: true, reveal: next, detail, budget: bytes(32768 * 8), text: value => { renders++; return JSON.stringify(value); } });
+  assert.ok(renders < 100, `${renders} renders`);
+});
+test("fitPage keeps a whole terminal page that fits once the first row is elided for its continuation", () => {
+  const rows = [{ id: "r0", title: "a".repeat(3500) }, { id: "r1", title: "b".repeat(3500) }, { id: "r2", title: "c".repeat(100) }];
+  const wide = returned => invocation(read, { flags: { cursor: `${returned}-${"x".repeat(700)}` } });
+  const render = value => JSON.stringify(value);
+  const result = fitPage({ items: rows, total: unknown, more: false, reveal: wide, detail, budget: bytes(8192), text: render });
+  assert.equal(result.omission.truncated, false);
+  assert.equal(result.items.length, 3);
+  assert.equal(result.items[0].elided, true);
+});
+test("fitPage refuses a text renderer that is not a function", () => {
+  assert.throws(() => fitPage({ items: [], total: unknown, more: false, reveal: next, detail, text: "not-a-function" }), TypeError);
+});

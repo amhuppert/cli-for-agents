@@ -482,7 +482,7 @@ test('static artifact policy appears in generated --out help with all destinatio
   const { options } = fixture();
   const cli = createCli({ ...options, output: { artifacts: { directory: '/var/tool-artifacts', forbiddenRoots: [] } } });
   const description = helpNode(cli, 'items show').flags.find(flag => flag.name === 'out').description;
-  for (const expected of [/\/var\/tool-artifacts/, /relative/i, /inside/i, /parent.*exist/i, /identical|overwrite/i]) {
+  for (const expected of [/\/var\/tool-artifacts/, /relative/i, /inside/i, /parent.*exist/i, /existing file there is replaced/i, /with --json/i]) {
     assert.match(description, expected);
   }
   assert.match((await offline(cli, 'items show')).stdout, /\/var\/tool-artifacts/);
