@@ -31,8 +31,10 @@ export type DisclosureLevel = {
   readonly output: "bounded" | "artifact-eligible";
 };
 export type CommandSpec = Metadata & InputSpec & { readonly requires: string;
-  /** `binary`: the handler may return exported bytes. `artifact-eligible`: the command's
-   * own result can be large, so `--out` is accepted without a level. Both add `--out`. */
+  /** Both declarations enable `--out` and exempt a query from default-level-inline.
+   * `binary` permits exported bytes. `artifact-eligible` declares planned large
+   * output at the default selection. Its spills keep a text excerpt and skip
+   * spillSink. Each named level declares its own overflow behavior. */
   readonly output?: "binary" | "artifact-eligible";
   /** How many UTF-8 bytes of a failure's detail stay inline in text output: its primary
    * text, then its issue lines, then its details line, whole lines first. Omitted:

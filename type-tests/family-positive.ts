@@ -94,6 +94,10 @@ accepts<string | true>("elided" in field ? field.elided : field.id);
 const fitted = fitPage<Dto>({ items: [{ id: "1" }], total: { kind: "unknown" }, more: true, reveal: () => invocation(command, {}),
   detail: () => invocation(command, {}), text: value => String(value.items.length), budget: bytes(8192) });
 accepts<string | true>(fitted.items.map(row => "elided" in row ? row.elided : row.id)[0]!);
+const auditPage = fitPage({ items: [{ id: "1" }], total: { kind: "unknown" }, more: true,
+  reveal: () => invocation(command, {}), detail: () => invocation(command, {}),
+  respond: findings => ({ data: { findings, handles: findings.items.map(row => "elided" in row ? row.sourceIndex : row.id) } }) });
+for (const row of auditPage.items) if ("elided" in row) accepts<number>(row.sourceIndex);
 
 // All four package surfaces consume the same bound declaration and context map.
 import { hint } from "cli-for-agents/guidance";

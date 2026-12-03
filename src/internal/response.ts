@@ -7,7 +7,7 @@ import type { AnyEnvelope, CompactRecovery, Issue, SecondaryFailure, ResponseErr
 import { decodeWireEnvelope, kernelError, protocolLimits } from "../results.js";
 import type { JsonValue } from "../values.js";
 import type { Brand } from "./brand.js";
-import { assertFields, assertInvocation, assertRecord, assertSerializedLimit, assertText, frozenJson, neutralizeReservedLabels } from "./validation.js";
+import { assertFields, assertInvocation, assertRecord, assertSerializedLimit, assertText, frozenJson, printedPrimaryText } from "./validation.js";
 import { referenceTokens, renderReference } from "./invocations.js";
 
 export type ArbitrationInput = {
@@ -152,8 +152,7 @@ export async function assembleResponse(execution: ExecutionResult, options: {
         assertText(rendered.replaceAll("\n", ""));
         primaryText = rendered.replace(/\n+$/, "");
       } else {
-        assertPrimaryText(rendered);
-        primaryText = neutralizeReservedLabels(rendered.trimEnd());
+        primaryText = printedPrimaryText(rendered);
       }
     } catch { failures.push({ code: "KERNEL_OUTPUT", message: "Primary rendering failed." }); }
   }
@@ -281,11 +280,6 @@ function recoveryText(recovery: CompactRecovery): string {
     case "reported": return lineText(recovery.references.map(reference => `${reference.kind} ${reference.id}`).join(", "));
     case "unknown_acknowledgment": return lineText(`unknown_acknowledgment ${recovery.commandPath} (${recovery.advice})`);
   }
-}
-
-function assertPrimaryText(value: unknown): asserts value is string {
-  if (typeof value !== "string" || /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(value.replaceAll("\n", "")))
-    throw new TypeError("Primary text contains controls or is not text.");
 }
 
 /** Escape prose/JSON display fields only; never rewrite a shell invocation. */

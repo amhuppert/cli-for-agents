@@ -32,7 +32,7 @@ function foundation() {
  * consumer registry; executable pilots provide all eight callbacks to exercise
  * their own domain/transport paths. No fixture runs during module import. The
  * library cannot know a consumer's worst-case inputs, so its default-level-inline
- * evidence is empty and the case names every query command still unproven. */
+ * evidence is empty and the case names every bounded query default still unproven. */
 export function createContractFixtures<Contexts>(consumer: Cli<Contexts>): ContractFixtures {
   return {
     async "offline-paths"() {

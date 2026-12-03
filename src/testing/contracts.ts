@@ -19,10 +19,10 @@ export type ContractEvidence = {
   readonly "unicode-spill": { readonly inline: JsonTestRun; readonly spilled: JsonTestRun; readonly budget: Bytes; readonly expectedSpill: string; readonly artifactBytes: Uint8Array };
   readonly "operation-recovery": { readonly json: JsonTestRun; readonly text: TestRunResult; readonly effect: "applied" | "unknown"; readonly recovery: CompactRecovery; readonly instruction: string };
   readonly "default-level-inline": {
-    /** One worst-case run per query command at its default selection, in both formats:
-     * the largest result the command can return without the caller asking for more. */
+    /** One worst-case default run in both formats per query with no spec-level
+     * output declaration. Binary and artifact-eligible commands plan for files. */
     readonly runs: readonly { readonly command: string; readonly text: TestRunResult; readonly json: JsonTestRun }[];
-    /** Query commands with no worst-case run yet, written down in the consumer's own test file. */
+    /** Required query commands whose worst-case run the consumer still owes. */
     readonly unverified: readonly string[];
   };
 };
@@ -174,9 +174,9 @@ export function inheritedCases<Contexts>(cli: Cli<Contexts>, fixtures: ContractF
     }),
     caseOf("default-level-inline", ({ runs, unverified }) => {
       const nodes = registryState(cliRegistry(cli)).nodes;
-      // A query command prints a digest nobody asked to be large; binary exports are files by design.
+      // Query defaults with a declared output policy are eligible to publish artifacts.
       const queries = Object.values(nodes).filter(node => node.kind === "command" && node.model?.spec.effects === "read"
-        && (node.model.spec.presentation ?? "query") === "query" && node.model.spec.output !== "binary").map(node => node.path).sort();
+        && (node.model.spec.presentation ?? "query") === "query" && node.model.spec.output === undefined).map(node => node.path).sort();
       const covered = new Set<string>();
       for (const run of runs) {
         requireFact(typeof run === "object" && run !== null, "Expected a worst-case run record.");

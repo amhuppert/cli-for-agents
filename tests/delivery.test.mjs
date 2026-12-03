@@ -32,7 +32,7 @@ test("UTF-8 and JSON escaping thresholds distinguish one byte around the floor",
   }
 });
 
-import { commandsFor, defineErrors, invocation, recoveryFacts } from "cli-for-agents";
+import { commandsFor, defineErrors, invocation, isReservedLabelLine, printedTextBytes, recoveryFacts } from "cli-for-agents";
 import { createCli, decodeEnvelope } from "cli-for-agents/runtime";
 import { createTestHost } from "cli-for-agents/testing";
 import { instruction } from "cli-for-agents/guidance";
@@ -48,6 +48,24 @@ async function response({ data = { value: "small" }, error, operation = { effect
   return assembleResponse({ result: error ? { ok: false, error, data } : { ok: true, data }, operation, presentation: operation.effect === 'read' ? 'query' : 'outcome', renderPrimary: () => text }, { guidance: await arbitrate({ commandPath: "doctor", handler: guidance, candidates: [], conflictSink: () => {} }), doctor: doctorRef, executable, secondary });
 }
 const options = (format = "json", extra = {}) => ({ format, budget: bytes(8192), host: createTestHost(), signal: new AbortController().signal, ...extra });
+test("public printedTextBytes counts the primary exactly as delivered, including its final newline", async () => {
+  for (const text of ["😀\n\n  HiNt: café\noutcome: ok  \n\n", "plain", "", " \n  "]) {
+    const printed = await deliver(await response({ text }), options("text"));
+    assert.equal(printed.exitCode, 0);
+    assert.equal(printedTextBytes(text), Buffer.byteLength(printed.stdout), JSON.stringify(text));
+  }
+});
+test("the public reserved-label predicate agrees with delivery on individual lines", async () => {
+  for (const [line, reserved] of [
+    ["  HiNt: inspect", true], ["\u00a0doctor argv: []", true], ["continuation argv: []", true],
+    ["artifact: file", true], ["| reminder: quoted", false], ["body hint: prose", false], ["noticeboard: ok", false],
+  ]) {
+    assert.equal(isReservedLabelLine(line), reserved, line);
+    const printed = await deliver(await response({ text: "\n" + line }), options("text"));
+    assert.equal(printed.stdout, "\n" + (reserved ? "| " : "") + line + "\n");
+  }
+  assert.equal(isReservedLabelLine("\nissue: on a later line"), false);
+});
 function bounded(result, format, exitCode) {
   assert.ok(Buffer.byteLength(result.stdout) + Buffer.byteLength(result.stderr) <= 8192);
   assert.equal(result.exitCode, exitCode);
@@ -765,7 +783,7 @@ test("a query's outcome digest follows the opening notice", async () => {
 test("a selection declared artifact-eligible prints only its notice and manifest", async () => {
   const body = rows(2000);
   const assembled = await response({ data: { rows: body }, text: body.join("\n") });
-  const result = await deliver(assembled, options("text", { host: spillHost(), artifacts: spillArtifacts(), artifactLevel: true }));
+  const result = await deliver(assembled, options("text", { host: spillHost(), artifacts: spillArtifacts(), artifactSelection: "level" }));
   bounded(result, "text", 0);
   assert.doesNotMatch(result.stdout, /^row /m);
   assert.match(result.stdout, /^notice: inline text output of \d+ bytes exceeds the 8192-byte budget; full response saved as text in the artifact\.$/m);

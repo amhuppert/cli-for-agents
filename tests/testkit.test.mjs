@@ -4,10 +4,10 @@ import { commandsFor, defineErrors, invocation, bytes } from 'cli-for-agents';
 import { createCli } from 'cli-for-agents/runtime';
 import { createTestHost, runForTest, expectBounded, expectLazy, contractTests } from 'cli-for-agents/testing';
 
-function fixture({ large = false, flags = {} } = {}) {
+function fixture({ large = false, flags = {}, output } = {}) {
   let loads = 0, acquisitions = 0;
   const family = commandsFor()({ errors: defineErrors({}), globalFlags: {} });
-  const command = family.defineCommand({ path: 'inspect', summary: 'Inspect', description: 'Inspect state', requires: 'store', effects: 'read', args: [], flags }, {
+  const command = family.defineCommand({ path: 'inspect', summary: 'Inspect', description: 'Inspect state', requires: 'store', effects: 'read', args: [], flags, ...(output ? { output } : {}) }, {
     examples: [{ why: 'Inspect' }], handler: async () => { loads++; return { default: { run: async ({ app }) => ({ ok: true, data: { value: app.read(), ...(large ? { text: '😀'.repeat(4000) } : {}) } }) } }; },
   });
   const host = createTestHost({ files: { '/artifacts/.keep': '' } });
@@ -295,6 +295,11 @@ test('default-level-inline passes a worst-case run that stays inline', async () 
 test('default-level-inline rejects a run that spilled, naming its command and sizes', async () => {
   const x = fixture({ large: true });
   await assert.rejects(inlineCase(x, worstCase(x)).run(), error => /^default-level-inline: "inspect" text output spilled at its default level: \d+ bytes exceeds the 8192-byte budget\.$/.test(error.message));
+});
+test('artifact-eligible queries need no inline fixture or unverified entry', async () => {
+  const x = fixture({ output: 'artifact-eligible' });
+  await inlineCase(x, async () => ({ runs: [], unverified: [] })).run();
+  await assert.rejects(inlineCase(x, async () => ({ runs: [], unverified: ['inspect'] })).run(), /Stale unverified entry "inspect"/);
 });
 test('default-level-inline rejects a run that did not exercise the command in the stated format', async () => {
   const x = fixture();

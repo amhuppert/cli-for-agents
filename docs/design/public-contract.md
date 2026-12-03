@@ -10,14 +10,14 @@ signatures are canonical; deep source/dist imports are not supported.
 
 ## Public boundary
 
-The package has four export paths, 41 function exports and two constant objects.
+The package has four export paths, 43 function exports and two constant objects.
 The [complete value/type/owner inventory](../implementation/api-inventory.md)
 is reconciled with built ESM. Private brands appear in declarations for checking,
 but their key and stamping mechanisms have no public export.
 
 | Import | Implemented values |
 | --- | --- |
-| `cli-for-agents` | `commandsFor`, `defineGroup`, `defineFlow`, `invocation`, `validationInvocation`, `runner`, `writeRunner`, `payloadRead`, `mutation`, `defineErrors`, `recoveryFacts`, `page`, `fitPage`, `elide`, `binaryArtifact`, `bytes`, `count`, `milliseconds`, `id`; constants `kernelErrors`, `protocolLimits` |
+| `cli-for-agents` | `commandsFor`, `defineGroup`, `defineFlow`, `invocation`, `validationInvocation`, `runner`, `writeRunner`, `payloadRead`, `mutation`, `defineErrors`, `recoveryFacts`, `page`, `fitPage`, `printedTextBytes`, `isReservedLabelLine`, `elide`, `binaryArtifact`, `bytes`, `count`, `milliseconds`, `id`; constants `kernelErrors`, `protocolLimits` |
 | `cli-for-agents/runtime` | `createCli`, `runCli`, `main`, `nodeHost`, `helpNode`, `commandReference`, `validateReferences`, `writeCommandReference`, `decodeEnvelope`, `renderInvocation` |
 | `cli-for-agents/guidance` | `hint`, `instruction`, `defineReminderRule`, `defineSteering`, `evaluateGuidance` |
 | `cli-for-agents/testing` | `createTestHost`, `runForTest`, `contractTests`, `createContractFixtures`, `expectBounded`, `expectLazy`, `expectDisclosureParity` |
@@ -229,6 +229,13 @@ Custom primary renderers cannot spoof the reserved `outcome:` label. Update test
 that expected standalone `effect:`/`recovery:` lines before the body; these facts now
 appear together in the final outcome line.
 
+`isReservedLabelLine(line)` tests whether a physical line starts with a
+delivery-owned label, ignoring case and leading whitespace. Delivery prefixes such
+lines with `| `. `printedTextBytes(text)` measures a complete primary text block
+using the same validation, trailing whitespace trimming and quoting as delivery.
+Its UTF-8 count includes the final newline for a nonempty body. An empty body
+contributes zero bytes. Protocol lines have their own cost.
+
 Handlers author one hint or instruction. Rules evaluate pure synchronous
 predicates in the CLI process, returning candidates, provenance and firing events.
 They do not arbitrate handler guidance. Sources with rules require a firing sink;
@@ -306,19 +313,16 @@ fits, one notice names them instead (`3 lines omitted (6 bytes)`); a response th
 fits whole prints no notice unless something else was dropped. Optional parts leave in a fixed order while required
 protocol does not fit: success issues and repeated secondary detail, then the hint,
 then the primary message; every text variant is tried before the emergency JSON
-representation. The excerpt is for responses nobody planned to be large: a success
-at a selected level declared `artifact-eligible`, a success with explicit `--out`,
-and a binary export print only `notice: inline <text|JSON> output of <inlineBytes>
-bytes exceeds the <maxBytes>-byte budget; full response saved as <text|JSON> in the
-artifact.` (or nothing for `--out`) and the `artifact:` line. A command that
-declares `output: "artifact-eligible"` but runs at its default selection still
-keeps an excerpt. JSON is never cut: a truncated document is not valid, so JSON
-keeps its compact receipt.
+representation. Default query text keeps its leading lines on overflow, including
+when the command declares `output: "artifact-eligible"`. Selected artifact-eligible
+levels, explicit `--out` and binary exports use the compact artifact receipt for a
+successful export. JSON overflow returns its compact receipt in every case.
 
-`CliOptions.output.spillSink(event)` is told once per run whose complete
-rendering exceeded the budget at a selection nobody planned to be large (no
-`--out`, no binary export, no selected `artifact-eligible` level), in either format
-and whether or not the artifact could be written. `SpillEvent` carries
+`CliOptions.output.spillSink(event)` reports an over-budget rendering at a bounded
+selection. An artifact-eligible command default, a selected artifact-eligible level,
+an explicit `--out` or a binary export suppresses the event. A command with an
+artifact-eligible default can still report a spill at a selected bounded level.
+The rule applies in both formats whether or not the artifact could be written. `SpillEvent` carries
 `type: "output.spill"`, the registered `commandPath` of the command or twin that
 ran, the selected `level` when one was, the format, `inlineBytes` and `maxBytes`. It
 is awaited before the result returns; a sink that throws or rejects is ignored, so
@@ -360,19 +364,23 @@ Wire decoding enforces the writer's media-type syntax and format/content
 correlation: binary format requires binary contents, and other formats cannot
 claim binary contents. Decoding does not grant filesystem authority.
 
-`fitPage({ items, total, more, reveal, detail, text?, budget? })` sizes a page by its
-rendering instead of its row count. It keeps the longest prefix of the candidate rows
-whose page, measured as compact JSON and through the command's own `text` renderer
-(default: indented JSON), fits `budget` (default 32,768) less
-`protocolLimits.pageReserve` (4,096 bytes for the envelope, guidance and outcome),
-including the continuation `reveal(returned)` for the actual cut. A row too large for
-any page becomes an `Elision` carrying `detail(row)` (a read within 1,024 serialized
-bytes), so a page always holds at least one row and its next-page command survives
-delivery. Text is measured after reserved-label neutralization, a continuation is
-built only for a real cut, and no candidate rows yield an empty terminal page. The
-reserve covers ordinary guidance; a response carrying more than the page, or
-unusually large hints and reminders, passes a smaller `budget`. If a page still
-overflows, the excerpt keeps its head and its continuation hint inline. `page()` is unchanged for sources already cut.
+`fitPage({ items, total, more, reveal, detail, respond, budget })` returns the longest
+fitting prefix as a page. `respond(page)` supplies the whole command result as
+`{ data, text? }`, including headers, related handles and the continuation for that
+cut. Both compact JSON of `data` and its printed primary text must fit the CLI
+budget (default 32,768 bytes) less `protocolLimits.pageReserve` (4,096 bytes for
+the envelope, guidance and outcome). Text defaults to indented JSON of `data`.
+Commands that return the page directly can continue to pass `text(page)` or use
+the default renderer.
+
+Renderers must be deterministic. With the continuation omitted, adding rows must
+never decrease the measured size. Adding a continuation can increase it by a
+different amount at each cut. A row too large to fit alone becomes a `PageElision`
+with its serialized `bytes`, its `detail(row)` read (up to 1,024 serialized bytes)
+and its zero-based `sourceIndex` in the supplied items. An empty input returns a
+terminal page. With `respond`, fitting throws if the fixed response data or text
+prevents even that empty page or the first elided row with its continuation from
+fitting. The page-only form retains its one-row fallback.
 
 `elide(value, { maxBytes, reveal })` returns a detached frozen copy of a value whose
 serialized JSON fits `maxBytes`, or `{ elided: true, bytes, reveal }` with the measured
@@ -438,9 +446,9 @@ throws before host or handler access, while malformed or duplicate format flags 
 testable usage failures. `createTestHost({ directories })` seeds empty virtual
 directories. Default fixtures are canonical library controls; consumers supply all
 eight callbacks to prove their own services. The eighth, `default-level-inline`,
-has no library control: the consumer supplies one worst-case run per query command
-at its default selection, or lists the command as unverified in its own test file,
-and the case fails naming every query command that has neither. `expectDisclosureParity` checks
+requires one worst-case default run for each query whose spec omits `output`, or
+an `unverified` entry for that query. A spec declaring `binary` or
+`artifact-eligible` is exempt, and listing it under `unverified` is a stale entry. `expectDisclosureParity` checks
 caller-supplied field inventories, not the meaning of prose, with an explicit typed
 JSON-only exception inventory (reason, extra fields, deletion condition); exceptions
 never relax byte bounds. A failure lists every mismatched command in path order with

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bytes, commandsFor, count, defineErrors, elide, invocation, page } from "cli-for-agents";
+import { bytes, commandsFor, count, defineErrors, elide, invocation, page, runner } from "cli-for-agents";
 import { createCli, renderInvocation } from "cli-for-agents/runtime";
+import { createTestHost, runForTest } from "cli-for-agents/testing";
 
 const family = commandsFor()({ errors: defineErrors({}), globalFlags: {} });
 const spec = {
@@ -149,7 +150,7 @@ test("a row that cannot fit alone becomes an elision carrying its detail read", 
   const rows = [{ id: "small", title: "a" }, { id: "huge", title: "😀".repeat(5000) }, { id: "after", title: "b" }];
   const result = fitPage({ items: rows, total: { kind: "known", count: count(3) }, more: false, reveal: next, detail, budget: bytes(8192) });
   assert.deepEqual(result.items[0], rows[0]);
-  assert.deepEqual(result.items[1], { elided: true, bytes: Buffer.byteLength(JSON.stringify(rows[1])), reveal: detail(rows[1]) });
+  assert.deepEqual(result.items[1], { elided: true, sourceIndex: 1, bytes: Buffer.byteLength(JSON.stringify(rows[1])), reveal: detail(rows[1]) });
   assert.deepEqual(result.items[2], rows[2]);
   assert.equal(result.omission.truncated, false);
 });
@@ -237,4 +238,58 @@ test("fitPage keeps a whole terminal page that fits once the first row is elided
 });
 test("fitPage refuses a text renderer that is not a function", () => {
   assert.throws(() => fitPage({ items: [], total: unknown, more: false, reveal: next, detail, text: "not-a-function" }), TypeError);
+});
+
+for (const larger of ["JSON", "text"]) test(`fitPage keeps a nested audit inline when ${larger} limits the page`, async () => {
+  const rows = Array.from({ length: 20 }, (_, i) => ({ id: `r${i}`, title: i === 1 ? "😀".repeat(5000) : "finding" }));
+  const handle = row => `${row.id}-${"k".repeat(larger === "JSON" ? 1000 : 1)}`;
+  const audit = findings => ({
+    header: { run: "audit-1" }, findings,
+    handles: findings.items.map(row => handle(row.elided ? rows[row.sourceIndex] : row)),
+    continuations: findings.omission.truncated ? [renderInvocation(findings.omission.reveal, "records")] : [],
+  });
+  const text = data => [data.header.run, ...data.findings.items.map(row =>
+    `${row.elided ? "withheld" : row.title} ${"=".repeat(larger === "text" ? 1070 : 1)}`), ...data.continuations].join("\n");
+  const budget = bytes(8192);
+  const command = family.defineCommand({ ...showSpec, path: "audit" }, { examples: binding.examples, handler: async () => ({ default: { run: runner({
+    run: async () => {
+      const fitted = fitPage({ items: rows, total: unknown, more: false, reveal: next, detail, budget,
+        respond: candidate => { const data = audit(candidate); return { data, text: text(data) }; } });
+      return { ok: true, data: audit(fitted) };
+    }, text,
+  }) } }) });
+  const cli = createCli({ name: "records", version: "1", family, commands: [command, read, show], contexts: {}, doctor: invocation(read, {}),
+    output: { maxBytes: budget, artifacts: { directory: "/artifacts", forbiddenRoots: [] } } });
+  const run = format => runForTest(cli, ["audit"], { format, host: createTestHost() });
+  const json = await run("json");
+  assert.equal(json.exitCode, 0, json.stdout.slice(0, 1000));
+  assert.equal(json.envelope.payload.kind, "inline");
+  const data = json.envelope.payload.data;
+  const kept = data.findings.items.length;
+  assert.equal(kept, 3, "keep the longest prefix with room for the protocol reserve");
+  assert.equal(data.findings.items[1].sourceIndex, 1);
+  assert.deepEqual(data.findings.items[1].reveal, detail(rows[1]));
+  assert.deepEqual(data.handles, rows.slice(0, kept).map(handle));
+  assert.deepEqual(data.continuations, [renderInvocation(next(kept), "records")]);
+  const printed = await run("text");
+  assert.equal(printed.stdout, text(data) + "\n");
+  assert.deepEqual(printed.artifacts, []);
+});
+
+test("a wrapped response must fit even on an empty or one-elision page", () => {
+  for (const items of [[], [{ id: "r0" }]]) {
+    assert.throws(() => fitPage({ items, total: unknown, more: false, reveal: next, detail, budget: bytes(8192),
+      respond: candidate => ({ data: { header: "x".repeat(8192), candidate } }) }), /fit.*budget/i);
+  }
+});
+
+test("respond with data alone fits the indented rendering of that whole result", () => {
+  const items = longRows(20, 1);
+  const data = findings => ({ findings, counts: findings.items.map(() => Array(30).fill(1)) });
+  const source = { items, total: unknown, more: false, reveal: next, detail, budget: bytes(8192) };
+  const fitted = fitPage({ ...source, respond: page => ({ data: data(page) }) });
+  assert.ok(fitted.items.length < items.length);
+  const compact = fitPage({ ...source, respond: page => ({ data: data(page), text: "" }) });
+  assert.equal(compact.items.length, items.length);
+  assert.deepEqual(fitted, fitPage({ ...source, respond: page => ({ data: data(page), text: JSON.stringify(data(page), null, 2) }) }));
 });

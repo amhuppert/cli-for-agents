@@ -185,13 +185,12 @@ export async function deliver(response: AssembledResponse, options: {
   readonly host: Host;
   readonly signal: AbortSignal;
   readonly out?: string;
-  /** The caller selected a level declared artifact-eligible: an over-budget success
-   * prints its notice and manifest only, as that level's planned delivery. */
-  readonly artifactLevel?: boolean;
+  /** Where the active selection declares artifact-eligible output. Both are planned
+   * spills. At the default selection text delivery still includes an excerpt. */
+  readonly artifactSelection?: "default" | "level";
   /** The command's CommandSpec.failureDetail.maxBytes, when declared. */
   readonly failureDetailBytes?: Bytes;
-  /** Told when the complete rendering exceeded the budget at a selection nobody
-   * planned to be large: no --out, no binary result, no selected artifact-eligible level. */
+  /** Receives over-budget responses at bounded selections without --out or a binary result. */
   readonly onSpill?: (spill: Spill) => Promise<void>;
 }): Promise<RunResult> {
   const budget = validateOutputBudget(options.budget);
@@ -204,7 +203,7 @@ export async function deliver(response: AssembledResponse, options: {
   const inlineBytes = measureOutput(inline);
   // The application hears of an unplanned spill only after the response is final, so a
   // slow or failing sink can never cancel or change what it reports.
-  const unplanned = inlineBytes > budget && !response.binary && options.out === undefined && !options.artifactLevel;
+  const unplanned = inlineBytes > budget && !response.binary && options.out === undefined && options.artifactSelection === undefined;
   const done = async (output: ReturnType<typeof renderResponse>, envelope: AnyEnvelope): Promise<RunResult> => {
     const result = finish(output, envelope);
     if (unplanned) await options.onSpill?.({ format: options.format, inlineBytes, maxBytes: budget });
@@ -262,10 +261,8 @@ export async function deliver(response: AssembledResponse, options: {
   // issues and repeated secondary detail, then the hint, then the primary message.
   const envelopes = rungs.map(rung => compactEnvelope(response.envelope, manifest, failure, spill, rung, diagnosticOverflow));
   if (sections) {
-    // A failure always keeps the detail that fits. A success keeps a head (a tail for an
-    // outcome command) when its overflow was not planned: no --out, no binary result and
-    // no selected artifact-eligible level.
-    const excerpt = !response.envelope.ok || !options.artifactLevel && options.out === undefined && !response.binary;
+    // Keep a default selection readable in a pipeline, including planned whole-record output.
+    const excerpt = !response.envelope.ok || options.artifactSelection !== "level" && options.out === undefined && !response.binary;
     const text = { response, manifest, budget, excerpt, failure,
       body: excerpt ? sections.body : [], end: response.envelope.ok && response.presentation === "outcome" ? "tail" as const : "head" as const,
       limit: response.envelope.ok ? { bytes: Infinity, lines: Infinity } : limit };

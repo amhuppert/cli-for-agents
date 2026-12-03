@@ -160,8 +160,17 @@ export function assertInvocation(value: unknown, effect?: "read"): asserts value
   }
 }
 
-/** A primary line that could be read as a delivery-owned label gains a "| " prefix. */
-export function neutralizeReservedLabels(value: string): string {
-  // Each physical line on its own: leading blanks never cross a newline into the next line.
-  return value.replace(/(^|\n)(?=[^\S\n]*(?:outcome|hint|reminder|instruction|error|issue|why|doctor(?: argv)?|continuation(?: argv)?|secondary|effect|recovery|details|notice|artifact):)/gi, "$1| ");
+const reservedLabel = /^[^\S\n]*(?:outcome|hint|reminder|instruction|error|issue|why|doctor(?: argv)?|continuation(?: argv)?|secondary|effect|recovery|details|notice|artifact):/i;
+const reservedLabelsInText = new RegExp(reservedLabel, "gim");
+
+/** Whether a physical line begins with a delivery-owned label, ignoring case and leading whitespace. */
+export function isReservedLabelLine(line: string): boolean {
+  return reservedLabel.test(line);
+}
+
+/** The handler's primary body, trimmed and quoted for delivery, before stream framing. */
+export function printedPrimaryText(value: unknown): string {
+  if (typeof value !== "string" || /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(value.replaceAll("\n", "")))
+    throw new ContractError("Primary text contains controls or is not text.");
+  return value.trimEnd().replace(reservedLabelsInText, "| $&");
 }

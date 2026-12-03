@@ -122,9 +122,9 @@ export type CliOptions<Contexts, D extends ErrorDefinitions, G extends Readonly<
   /** Required even without domain connection codes: KERNEL_CONTEXT uses exit 3. */
   readonly doctor: Invocation<"read">;
 };
-/** A response exceeded the output budget at a selection not planned to be large: no
- * explicit `--out`, no binary export and no selected `artifact-eligible` level. Delivery
- * kept what fits inline and saved the whole response when it could. */
+/** An unplanned output-budget overflow. An artifact-eligible command default or
+ * selected artifact-eligible level suppresses this event, as do explicit `--out`
+ * and binary exports. A selected bounded level can report its own overflow. */
 export type SpillEvent = {
   readonly type: "output.spill";
   /** Registered path of the command or validation twin that ran. */

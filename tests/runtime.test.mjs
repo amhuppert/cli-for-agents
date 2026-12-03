@@ -780,7 +780,7 @@ test('a default level overflows with an excerpt; a selected artifact-eligible le
 });
 
 // LIB-2: the application can record every default-level spill with its command path.
-function spillFixture(sink) {
+function spillFixture(sink, output) {
   const rows = Array.from({ length: 1000 }, (_, index) => `row ${index} ${'é'.repeat(10)}`);
   const level = async () => ({ ok: true, data: { rows } });
   const small = async () => ({ ok: true, data: { rows: ['one'] } });
@@ -788,6 +788,7 @@ function spillFixture(sink) {
   const family = commandsFor()({ errors: defineErrors({}), globalFlags: {} });
   const doctor = family.defineCommand(spec({ path: 'doctor', requires: 'none' }), { examples: [{ why: 'Diagnose' }], handler: async () => ({ default: { run: small } }) });
   const inspect = family.defineCommand(spec({ path: 'inspect', requires: 'none', flags: { small: { description: 'Small', value: { kind: 'boolean' } } },
+    ...(output ? { output } : {}),
     levels: { context: { output: 'bounded' }, full: { output: 'artifact-eligible' } } }), {
     examples: [{ why: 'Inspect' }], handler: async () => ({ default: {
       run: runner({ run: async ({ ctx }) => ctx.flags.small ? small() : level(), text }),
@@ -836,6 +837,19 @@ test('a spill sink that throws or rejects does not change the response', async (
     assert.deepEqual(await spillFixture(sink)(['inspect']), quiet);
   }
   assert.equal(calls, 2, 'both sinks were told');
+});
+test('a planned default spill keeps the text head and JSON receipt quietly, while a bounded level alarms', async () => {
+  const events = [];
+  const run = spillFixture(event => events.push(event), 'artifact-eligible');
+  const text = await run(['inspect']);
+  assert.match(text.stdout, /^row 0 /m);
+  assert.match(text.stdout, /^artifact: /m);
+  const json = JSON.parse((await run(['inspect', '--json'])).stdout);
+  assert.equal(json.payload.kind, 'artifact');
+  assert.equal(json.payload.spill.format, 'json');
+  assert.deepEqual(events, []);
+  await run(['inspect', '--context']);
+  assert.deepEqual(events.map(event => event.level), ['context']);
 });
 test('createCli refuses a spill sink that is not a function', () => {
   assert.throws(() => spillFixture('log'), TypeError);

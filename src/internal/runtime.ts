@@ -131,10 +131,11 @@ export async function runProduction<Contexts>(cli: Cli<Contexts>, request: RunRe
   const leaf = resolution.kind === "leaf" ? resolution.invocation : undefined;
   const spec = leaf?.command.spec;
   const level = leaf?.input.level;
+  const output = level === undefined ? spec?.output : spec?.levels?.[level]?.output;
   return deliver(assembled, { format: json ? "json" : "text", budget, host, signal: request.signal,
     ...(artifacts ? { artifacts } : {}),
     ...(leaf?.input.out !== undefined ? { out: leaf.input.out } : {}),
-    ...(level !== undefined && spec?.levels?.[level]?.output === "artifact-eligible" ? { artifactLevel: true } : {}),
+    ...(!leaf?.validation && output === "artifact-eligible" ? { artifactSelection: level === undefined ? "default" : "level" } : {}),
     ...(spec?.failureDetail ? { failureDetailBytes: spec.failureDetail.maxBytes } : {}),
     // Only a command or twin that ran has a path to report; help and parse refusals do not.
     ...(leaf ? { onSpill: async (spill: { readonly format: "text" | "json"; readonly inlineBytes: Bytes; readonly maxBytes: Bytes }) => {

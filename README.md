@@ -19,9 +19,42 @@ will never meet. [HANDOFF](HANDOFF.md) orients the next implementer.
 | `cli-for-agents/guidance` | Hints/instructions, rule definitions and candidate evaluation |
 | `cli-for-agents/testing` | Injectable test host, production-runtime observations and eight inherited contract cases |
 
-The [complete inventory](docs/implementation/api-inventory.md) maps all 41
+The [complete inventory](docs/implementation/api-inventory.md) maps all 43
 functions and two constants to owners. Internal paths are private. The package
 emits ESM and declarations; consumer applications can bundle into one executable.
+
+## Fitting a response to the output budget
+
+Use `fitPage` when a command returns a page alongside other data. Supply the CLI's
+output budget and use the same data builder and text renderer as the handler.
+
+```ts
+const page = fitPage({
+  items, total, more, reveal, detail, budget,
+  respond(findings) {
+    const data = auditResponse(findings);
+    return { data, text: renderAudit(data) };
+  },
+});
+return { ok: true, data: auditResponse(page) };
+```
+
+The fitter measures compact JSON and printed text, including the continuation,
+and reserves room for the envelope. Omit the response's `text` to use indented
+JSON. A withheld row carries its detail read and its zero-based `sourceIndex` in
+`items`, so the response can include the corresponding handle. Commands that
+return the page directly can still supply `text(page)`.
+
+For a whole-record command, declare `output: "artifact-eligible"` to plan for
+large default results. Default text overflow keeps the query's leading lines and
+the artifact receipt. The spill alarm skips this planned output, and the
+`default-level-inline` contract requires evidence only for queries with a bounded
+default. Each selected level follows its own output declaration.
+
+Use `printedTextBytes(text)` to fit a handler's rendered text to a byte budget such
+as `failureDetail.maxBytes`. It counts UTF-8 bytes after delivery trims the end
+and quotes reserved labels, including the final newline of a nonempty body.
+`isReservedLabelLine(line)` checks one line for the same reserved prefix.
 
 ## Develop and verify
 
