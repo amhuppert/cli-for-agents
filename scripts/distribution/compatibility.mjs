@@ -1,13 +1,25 @@
 #!/usr/bin/env node
 import { readFile, writeFile } from 'node:fs/promises';
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { resolve, dirname } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 export const caseNames = ['offline-paths', 'schema-issue-survival', 'single-guidance-arbitration', 'unknown-totals', 'shell-safe-references', 'unicode-spill', 'operation-recovery'];
-export async function runtimePins() {
-  return JSON.parse(await readFile(new URL('./runtimes.json', import.meta.url), 'utf8'));
+export const node20Prefix = fileURLToPath(new URL('../../.cc/temp/node20/', import.meta.url));
+const major = text => text.replace(/^v/, '').split('.')[0];
+
+export async function runtimePins(home = homedir()) {
+  const pins = JSON.parse(await readFile(new URL('./runtimes.json', import.meta.url), 'utf8'));
+  for (const pin of Object.values(pins)) pin.executable = resolve(home, pin.executable);
+  for (const pin of [pins.node20, pins.nodeCurrent]) {
+    if (!existsSync(pin.executable) && major(process.version) === major(pin.version)) pin.executable = process.execPath;
+  }
+  if (process.platform === 'linux' && !existsSync(pins.node20.executable)) {
+    pins.node20.executable = resolve(node20Prefix, 'node_modules/.bin/node');
+  }
+  return pins;
 }
 export function checkRuntime(runtime) {
   const executable = runtime.environment ? process.env[runtime.environment] ?? runtime.executable : runtime.executable;
@@ -15,7 +27,6 @@ export function checkRuntime(runtime) {
   if (run.error || run.status !== 0) throw Error(`Required runtime unavailable: ${executable}: ${run.error?.message ?? run.stderr}`);
   const version = run.stdout.trim();
   // The pin names the runtime line the matrix covers; a patch upgrade is not a mismatch.
-  const major = text => text.replace(/^v/, '').split('.')[0];
   if (major(version) !== major(runtime.version)) throw Error(`Runtime version mismatch: ${executable}: expected ${runtime.version}, received ${version}`);
   return { executable, resolvedExecutable: realpathSync(executable), version, versionCommand: [executable, '--version'] };
 }

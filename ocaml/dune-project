@@ -1,0 +1,11 @@
+(lang dune 3.11)
+(name cli_for_agents)
+(generate_opam_files true)
+
+(package
+ (name cli_for_agents)
+ (synopsis "Typed command-line tools with bounded responses for agents")
+ (depends
+  (ocaml (>= 5.1))
+  (yojson (>= 2.1))
+  (digestif (>= 1.1))))

@@ -1,0 +1,21 @@
+(test
+ (name contracts)
+ (modules contracts)
+ (libraries cli_for_agents unix str digestif))
+
+(rule
+ (alias runtest)
+ (action (run bash %{dep:process.sh} %{exe:../example/notebook.exe})))
+
+(executable
+ (name peer)
+ (modules peer)
+ (libraries cli_for_agents))
+(test
+ (name signals)
+ (modules signals)
+ (libraries cli_for_agents unix))
+(rule
+ (alias runtest)
+ (action
+  (run bash %{dep:typing.sh} %{ocamlc} %{lib:cli_for_agents:cli_for_agents.cmi})))

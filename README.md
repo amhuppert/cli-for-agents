@@ -1,5 +1,9 @@
 # cli-for-agents
 
+The [native OCaml port](ocaml/README.md) is a standalone Dune package under
+`ocaml/`. It includes a [runnable notebook](ocaml/example/notebook.ml) and
+shares the agent-facing output protocol described below.
+
 A working, private TypeScript library for command-line tools that AI agents call.
 One command declaration supplies typed inputs, parsing, help and invocation
 references. The runtime owns lazy execution, guidance arbitration, bounded output,

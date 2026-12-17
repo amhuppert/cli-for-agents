@@ -3,6 +3,7 @@ import { resolve, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { bundleConsumer } from './bundle.mjs';
+import { checkRuntime, runtimePins } from './compatibility.mjs';
 import { sourceInventory, assertArchitecture } from './architecture.mjs';
 
 export const offlineRequests = [['--help'], ['inspect', '--help'], ['--version'], ['exit-codes'], ['--!distribution-invalid']];
@@ -15,8 +16,7 @@ export async function measureDistribution() {
     const eager = new Set(assertArchitecture(inventory).map(path => `source:${path}`));
     const bundle = await bundleConsumer(directory);
     const bytes = (await readFile(bundle.file)).byteLength;
-    const runtimes = JSON.parse(await readFile('scripts/distribution/runtimes.json', 'utf8'));
-    const executable = process.env[runtimes.node20.environment] ?? runtimes.node20.executable;
+    const { executable } = checkRuntime((await runtimePins()).node20);
     const traces = [];
     for (const [index, argv] of offlineRequests.entries()) {
       const log = resolve(directory, `trace-${index}.jsonl`);

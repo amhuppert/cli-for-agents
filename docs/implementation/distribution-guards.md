@@ -70,10 +70,17 @@ the package keeps zero runtime dependencies.
 `scripts/distribution/bundle.mjs` is the reusable bundle entry point (requires an
 existing emitted dist). `.github/workflows/distribution.yml` provisions all three
 pinned runtimes before calling `scripts/distribution/ci.sh`, which uses the canonical
-validation wrapper in standalone CI without a CC server. The exact runtime pins
-and local executable defaults live in `scripts/distribution/runtimes.json`.
-Explicit environment overrides allow provisioned CI locations; the major version
-must match the pin. Missing executables and mismatched majors fail; no skips.
+validation wrapper in standalone CI without a CC server. The runtime pins and
+home-relative executable paths live in `scripts/distribution/runtimes.json`.
+Set `DISTRIBUTION_NODE20`, `DISTRIBUTION_NODE_CURRENT` or `DISTRIBUTION_BUN`
+to absolute executable paths to override those defaults. An unavailable
+override or a mismatched major version always fails the check.
+
+When a default Node path is missing, the checks can use the running Node if
+its major version matches. On Linux, `scripts/worktree-init.sh` installs the
+pinned Node 20 binary under `.cc/temp/node20` if needed. Its separate npm
+prefix keeps the binary off the project's script PATH. The tests themselves
+never install runtimes. Supply Node 24 and Bun 1 locally or via the overrides.
 CI configuration has been authored here; a hosted Actions run is not claimed.
 
 ## What the guards assert

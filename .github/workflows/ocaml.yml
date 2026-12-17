@@ -1,0 +1,21 @@
+name: OCaml library
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: "5.4.0"
+      - run: opam install ./ocaml --deps-only --with-test
+      - run: opam exec -- dune build --root ocaml @all
+      - run: opam exec -- dune runtest --root ocaml
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - run: node ocaml/test/interop.mjs

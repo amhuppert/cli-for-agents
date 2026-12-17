@@ -1,0 +1,3 @@
+(executable
+ (name notebook)
+ (libraries cli_for_agents unix))

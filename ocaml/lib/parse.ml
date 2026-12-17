@@ -1,0 +1,328 @@
+open Protocol
+open Input
+
+type route = Help of string | Version_info | Exit_codes
+type 'a target = Hub | Leaf of 'a * model
+
+type 'a routing = {
+  name : string;
+  shared : flag_spec list;
+  lookup : string -> 'a target option;
+  children : string -> string list;
+}
+
+type raw = {
+  positionals : string list;
+  flags : (string * string list) list;
+  pass : string list;
+}
+
+type selection = {
+  raw : raw;
+  level : string option;
+  out : string option;
+  values : (descriptor * string list) list;
+  files : (descriptor * int * string) list;
+}
+
+type 'a resolution = Offline of route | Run of 'a * selection | Invalid of issue
+
+exception Invalid_input of issue
+
+let reject ?path msg =
+  let msg =
+    bounded msg "Usage details omitted. See --help for accepted commands and inputs."
+  in
+  raise (Invalid_input (issue ?path "invalid_value" msg))
+
+let flag_values flags key = Option.value ~default:[] (List.assoc_opt key flags)
+let first flags k = match flag_values flags k with [] -> None | x :: _ -> Some x
+
+let is_option s =
+  String.starts_with ~prefix:"-" s && s <> "-" && not (matches "-[0-9]+" s)
+
+let distance a b =
+  let row = Array.init (String.length b + 1) Fun.id in
+  String.iteri
+    (fun i x ->
+      let prev = ref row.(0) in
+      row.(0) <- i + 1;
+      String.iteri
+        (fun j y ->
+          let old = row.(j + 1) in
+          row.(j + 1) <- min (!prev + if x = y then 0 else 1) (1 + min old row.(j));
+          prev := old)
+        b)
+    a;
+  row.(String.length b)
+
+let similar unknown flags =
+  if String.length unknown > 128 then ""
+  else
+    let words s =
+      String.split_on_char '-' s
+      |> List.filter (fun w -> w <> "file" && String.length w > 2)
+    in
+    let mine = words unknown in
+    let ranked =
+      List.filter_map
+        (fun f ->
+          let k = f.desc.name in
+          let shared = List.length (List.filter (fun w -> List.mem w mine) (words k)) in
+          let d = distance unknown k in
+          if shared > 0 || (String.length unknown >= 4 && d <= 2) then Some (-shared, d, k)
+          else None)
+        flags
+      |> List.sort compare
+    in
+    let rec take n = function
+      | [] -> []
+      | _ when n = 0 -> []
+      | (_, _, k) :: xs -> ("--" ^ k) :: take (n - 1) xs
+    in
+    if ranked = [] then "" else " Similar: " ^ String.concat ", " (take 3 ranked) ^ "."
+
+let split_flags args =
+  let rec loop formats = function
+    | [] | "--" :: _ -> List.rev formats
+    | "--json" :: xs | "--json=true" :: xs -> loop (Some Json :: formats) xs
+    | "--json=false" :: xs -> loop (Some Text :: formats) xs
+    | x :: xs when String.starts_with ~prefix:"--json=" x -> loop (None :: formats) xs
+    | _ :: xs -> loop formats xs
+  in
+  match loop [] args with
+  | [ Some f ] -> (f, Some f)
+  | Some Json :: _ -> (Json, None)
+  | _ -> (Text, None)
+
+let source_key = function Argument -> "args" | Global -> "globals" | _ -> "flags"
+
+let label d =
+  if d.source = Argument then "argument <" ^ d.name ^ ">" else "flag --" ^ d.name
+
+let field_path d =
+  if d.source = Payload && d.name = "file" then [ Key "file" ]
+  else [ Key (source_key d.source); Key d.name ]
+
+let check_value d s =
+  if not (accepts d.shape s) then
+    reject ~path:(field_path d)
+      (bounded
+         ("Invalid " ^ label d ^ ". Expected " ^ expected d.shape ^ ".")
+         ("Invalid " ^ label d ^ ". See --help for accepted values."))
+
+let select (m : model) raw =
+  let chosen = ref [] and values = ref [] and files = ref [] in
+  let add d xs =
+    List.iter (check_value d) xs;
+    let alternative =
+      Option.bind d.file_max (fun _ -> first raw.flags (d.name ^ "-file"))
+    in
+    if xs <> [] && alternative <> None then
+      reject ("Supply --" ^ d.name ^ " or --" ^ d.name ^ "-file only once.");
+    (if d.required && xs = [] && alternative = None && d.env = None then
+       let field =
+         if d.source = Payload then "payload file --file"
+         else label d ^ if d.file_max = None then "" else " (or --" ^ d.name ^ "-file)"
+       in
+       reject ~path:(field_path d) ("Missing required " ^ field ^ "."));
+    match (d.shape, xs, alternative, d.file_max) with
+    | File n, [ p ], _, _ | _, [], Some p, Some n -> files := (d, n, p) :: !files
+    | _ -> values := (d, xs) :: !values
+  in
+  let rec args (ds : descriptor list) xs =
+    match (ds, xs) with
+    | [], [] -> ()
+    | [], _ -> reject "Unexpected positional argument."
+    | d :: rest, [] ->
+        add d [];
+        args rest []
+    | [ d ], _ when d.many -> add d xs
+    | d :: rest, x :: tail ->
+        add d [ x ];
+        args rest tail
+  in
+  args m.args raw.positionals;
+  List.iter
+    (fun f ->
+      let d = f.desc in
+      let xs = flag_values raw.flags d.name in
+      match f.role with
+      | Declared -> add d xs
+      | Selector when xs <> [] ->
+          if xs <> [ "true" ] then
+            reject "Detail selectors must be selected, not negated.";
+          chosen := d.name :: !chosen
+      | Payload_field when d.file_max <> None ->
+          List.iter
+            (fun s ->
+              check_value d s;
+              if String.length s > Option.get d.file_max then
+                reject ~path:(field_path d)
+                  ("Flag --" ^ d.name ^ " exceeds its byte limit."))
+            xs;
+          values := (d, xs) :: !values
+      | Payload_field -> add d xs
+      | _ -> List.iter (check_value d) xs)
+    m.flags;
+  (match m.payload with
+  | Some { text_input = Some (k, _, _); _ } ->
+      let has k = List.mem_assoc k raw.flags in
+      if has k && has (k ^ "-file") then
+        reject ~path:[ Key "file" ]
+          ("Supply only one of --" ^ k ^ " and --" ^ k ^ "-file.");
+      if not (has "file" || has k || has (k ^ "-file")) then
+        reject ~path:[ Key "file" ]
+          ("Supply --file, --" ^ k ^ " or --" ^ k
+         ^ "-file; --file may accompany either text form.")
+  | _ -> ());
+  let level =
+    match !chosen with
+    | [] -> None
+    | xs -> (
+        match
+          List.find_opt
+            (fun l -> List.sort compare l.selectors = List.sort compare xs)
+            m.levels
+        with
+        | None -> reject "Ambiguous or incomplete detail selector set."
+        | Some l -> Some l)
+  in
+  let out = first raw.flags "out" in
+  if
+    out <> None && m.output = Bounded
+    && not (Option.fold ~none:false ~some:(fun l -> l.artifact) level)
+  then reject "Output path requires an artifact-eligible selection.";
+  if List.length (List.filter (fun (_, _, p) -> p = "-") !files) > 1 then
+    reject "Multiple stdin consumers are forbidden.";
+  {
+    raw;
+    level = Option.map (fun l -> l.level_name) level;
+    out;
+    values = List.rev !values;
+    files = List.rev !files;
+  }
+
+let resolve router tokens =
+  let rec scan path target options offline pos flags = function
+    | [] -> (path, target, offline, List.rev pos, flags, [])
+    | token :: tail -> (
+        if String.contains token '\000' || not (String.is_valid_utf_8 token) then
+          reject "Invalid argv token.";
+        let allowed = match target with Hub -> router.shared | Leaf (_, m) -> m.flags in
+        if options && token = "--" then
+          match target with
+          | Leaf (_, m) when m.passthrough ->
+              if
+                List.exists
+                  (fun s -> String.contains s '\000' || not (String.is_valid_utf_8 s))
+                  tail
+              then reject "Invalid passthrough.";
+              (path, target, offline, List.rev pos, flags, tail)
+          | _ -> scan path target false offline pos flags tail
+        else if options && String.starts_with ~prefix:"--" token then (
+          let key, v =
+            match String.index_opt token '=' with
+            | Some i ->
+                ( String.sub token 2 (i - 2),
+                  Some (String.sub token (i + 1) (String.length token - i - 1)) )
+            | None -> (String.sub token 2 (String.length token - 2), None)
+          in
+          let help =
+            String.concat " " (List.filter (( <> ) "") [ router.name; path; "--help" ])
+          in
+          let f =
+            match List.find_opt (fun f -> f.desc.name = key) allowed with
+            | Some f -> f
+            | None ->
+                reject
+                  ("Flag --" ^ key ^ " is not accepted here."
+                  ^ (match target with
+                    | Hub ->
+                        " Put command-specific flags after the complete command path."
+                    | _ -> "")
+                  ^ similar key allowed ^ " Use " ^ help ^ ".")
+          in
+          let x, tail =
+            match (v, tail) with
+            | Some x, _ -> (x, tail)
+            | None, _ when f.desc.shape = Bool -> ("true", tail)
+            | None, x :: rest when not (is_option x) -> (x, rest)
+            | _ -> reject "Missing flag value. Use equals for a leading dash."
+          in
+          let old = flag_values flags key in
+          if old <> [] && not f.desc.many then reject ("Duplicate flag --" ^ key ^ ".");
+          scan path target options offline pos
+            ((key, x :: old) :: List.remove_assoc key flags)
+            tail)
+        else if options && is_option token then reject "Unknown option token."
+        else if offline <> None then reject "Unexpected token after offline route."
+        else
+          match target with
+          | Leaf _ -> scan path target options offline (token :: pos) flags tail
+          | Hub when path = "" && (token = "version" || token = "exit-codes") ->
+              scan path target options
+                (Some (if token = "version" then Version_info else Exit_codes))
+                pos flags tail
+          | Hub -> (
+              let next = if path = "" then token else path ^ " " ^ token in
+              match if valid_name token then router.lookup next else None with
+              | Some node -> scan next node options offline pos flags tail
+              | None ->
+                  reject
+                    ("Unknown command path. Use " ^ router.name
+                    ^ (if path = "" then "" else " " ^ path)
+                    ^ " --help. Commands: "
+                    ^ String.concat ", " (router.children path)
+                    ^ ".")))
+  in
+  try
+    let path, target, offline, positionals, flags, pass =
+      scan "" Hub true None [] [] tokens
+    in
+    let flags = List.rev_map (fun (k, xs) -> (k, List.rev xs)) flags in
+    let flag k =
+      match first flags k with
+      | None | Some "false" -> false
+      | Some "true" -> true
+      | _ ->
+          reject ~path:[ Key "flags"; Key k ]
+            ("Invalid flag --" ^ k ^ ". Expected true or false.")
+    in
+    let help = flag "help" and version = flag "version" in
+    ignore (flag "json");
+    if (help && (version || offline <> None)) || (version && offline = Some Exit_codes)
+    then reject "Conflicting offline routes.";
+    if help || tokens = [] then Offline (Help path)
+    else if version then Offline Version_info
+    else
+      match (offline, target) with
+      | Some r, _ -> Offline r
+      | _, Hub -> reject "A group requires a command or --help."
+      | _, Leaf (node, m) -> Run (node, select m { positionals; flags; pass })
+  with Invalid_input i -> Invalid i
+
+let reference (m : model) ~writes ~path raw =
+  let flags =
+    List.map
+      (fun (k, xs) ->
+        let f = List.find (fun f -> f.desc.name = k) m.flags in
+        check
+          ((not f.desc.secret) && not (List.mem k [ "json"; "version"; "help" ]))
+          "Secrets and offline flags cannot appear in invocations.";
+        List.iter token xs;
+        let vs = List.map (scalar f.desc.shape) xs in
+        (k, if f.desc.many then `List vs else List.hd vs))
+      raw.flags
+  in
+  List.iter token (raw.positionals @ raw.pass);
+  check
+    ((not m.passthrough) || not (List.exists is_option raw.positionals))
+    "Ambiguous leading dash.";
+  {
+    path;
+    writes;
+    args = raw.positionals;
+    flags;
+    passthrough = (if m.passthrough then Some raw.pass else None);
+  }

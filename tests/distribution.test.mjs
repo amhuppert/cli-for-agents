@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, mkdir, rm, cp, readFile, writeFile, readdir, chmod } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { mkdtemp, mkdir, rm, cp, readFile, writeFile, readdir, chmod, symlink } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import { bundleConsumer } from '../scripts/distribution/bundle.mjs';
+import { checkRuntime, runCompatibility, runtimePins } from '../scripts/distribution/compatibility.mjs';
 
 test('consumer builds into exactly one executable ESM file', async () => {
   await mkdir('.cc/temp/distribution', { recursive: true });
@@ -155,8 +156,8 @@ test('a real offline loader trace exposes an unexpected eager module', async () 
   const directory = await mkdtemp(resolve('.cc/temp/distribution/invalid-trace-'));
   try {
     const log = resolve(directory, 'trace.jsonl');
-    const runtimes = JSON.parse(await readFile('scripts/distribution/runtimes.json', 'utf8'));
-    child(process.env[runtimes.node20.environment] ?? runtimes.node20.executable,
+    const { executable } = checkRuntime((await runtimePins()).node20);
+    child(executable,
       ['--no-warnings', '--experimental-loader', resolve('scripts/distribution/trace-loader.mjs'),
         resolve('tests/fixtures/distribution-invalid/startup.mjs'), '--version'],
       { env: { ...process.env, DISTRIBUTION_TRACE: log } });
@@ -167,7 +168,23 @@ test('a real offline loader trace exposes an unexpected eager module', async () 
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
-import { checkRuntime, runCompatibility } from '../scripts/distribution/compatibility.mjs';
+test('local runtime defaults follow the home directory even when CI overrides are set', async t => {
+  await mkdir('.cc/temp/distribution', { recursive: true });
+  const home = await mkdtemp(resolve('.cc/temp/distribution/runtime-home-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const defaults = JSON.parse(await readFile('scripts/distribution/runtimes.json', 'utf8'));
+  for (const pin of Object.values(defaults)) {
+    const path = resolve(home, pin.executable);
+    assert.ok(path.startsWith(home + '/'));
+    await mkdir(dirname(path), { recursive: true });
+    await symlink(process.execPath, path);
+  }
+  const pins = await runtimePins(home);
+  for (const [name, pin] of Object.entries(defaults)) {
+    assert.equal(pins[name].executable, resolve(home, pin.executable));
+  }
+});
+
 test('required compatibility runtimes cannot pass as absent or mismatched', () => {
   assert.throws(() => checkRuntime({ executable: resolve('.cc/temp/distribution/missing-runtime'), version: 'v20.20.2' }), /Required runtime unavailable/);
   assert.throws(() => checkRuntime({ executable: process.execPath, version: 'v0.0.0' }), /Runtime version mismatch/);
