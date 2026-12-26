@@ -1,6 +1,8 @@
 /** Isolated invalid cases: each expected error pins one declaration/input boundary. */
-import { bytes, commandsFor, defineErrors, invocation, type CommandSpec, type HandlerModule, type CallerInputs, type ParsedInputs, type Flag } from "cli-for-agents";
+import { bytes, commandsFor, defineErrors, invocation, matching, type CommandSpec, type HandlerModule, type CallerInputs, type ParsedInputs, type Flag } from "cli-for-agents";
 declare function accepts<T>(value: T): void;
+// @ts-expect-error Pattern decisions are synchronous.
+matching("x", "Accept x", async value => value === "x");
 const define = commandsFor<{ app: undefined }>()({ errors: defineErrors({}), globalFlags: {} }).defineCommand;
 const base = { path: "inspect", effects: "read", requires: "app", summary: "Inspect", description: "Inspect", args: [], flags: {} } as const satisfies CommandSpec;
 const required = { ...base, args: [{ name: "terms", description: "Terms", value: { kind: "string" }, variadic: true }], flags: { label: { description: "Labels", value: { kind: "string" }, required: true, repeatable: true } } } as const;

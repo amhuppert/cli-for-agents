@@ -1,4 +1,5 @@
 import { recordTestEvent } from "./test-observation.js";
+import type { Bytes } from "../values.js";
 import type { Cli, RunRequest, RunResult, PostOperationContext, ArtifactPolicySource } from "../runtime/index.js";
 import { nodeHost } from "../runtime/index.js";
 import type { Issue, KernelCode, SecondaryFailure } from "../results.js";
@@ -55,12 +56,12 @@ async function collect<Contexts>(registry: object, input: PostOperationContext<C
 }
 
 /** The public production caller: owners retain parsing, lifetime, arbitration and bounds.
- * A selected format changes only the final representation, never parsing or execution. */
+ * Effective format also controls whether a bounded read may export JSON. */
 export async function runProduction<Contexts>(cli: Cli<Contexts>, request: RunRequest,
   selection: { readonly format?: "text" | "json" } = {}): Promise<RunResult> {
   const options = cliConfiguration(cli);
   const registry = cliRegistry(cli);
-  const resolution = resolve(registry, request.argv);
+  const resolution = resolve(registry, request.argv, selection.format);
   const json = selection.format !== undefined ? selection.format === "json"
     : resolution.kind === "leaf" ? resolution.invocation.json : resolution.json;
   let budget;
@@ -124,7 +125,19 @@ export async function runProduction<Contexts>(cli: Cli<Contexts>, request: RunRe
   // an application-dependent resolver runs solely while its app is alive.
   const source = options.output.artifacts;
   const artifacts = facts?.artifacts ?? ("resolve" in source ? undefined : captureArtifactPolicy(source));
-  return deliver(assembled, { format: json ? "json" : "text", budget, host, signal: request.signal,
+  const selected = !invalidBudget && resolution.kind === "leaf" ? resolution.invocation : undefined;
+  const spec = selected?.command.spec;
+  const level = selected?.input.level;
+  const artifactLevel = !selected?.validation && level !== undefined && spec?.levels?.[level]?.output === "artifact-eligible";
+  const planned = level !== undefined ? artifactLevel : !selected?.validation && spec?.output === "artifact-eligible";
+  const maxBytes = spec?.maxBytes ?? budget;
+  const format = json ? "json" : "text";
+  const notify = request.onSpill;
+  return deliver(assembled, { format, budget: maxBytes, host, signal: request.signal, artifactLevel,
     ...(artifacts ? { artifacts } : {}),
-    ...(resolution.kind === "leaf" && resolution.invocation.input.out !== undefined ? { out: resolution.invocation.input.out } : {}) });
+    ...(spec?.failureDetail !== undefined ? { failureDetail: spec.failureDetail } : {}),
+    ...(selected?.input.out !== undefined ? { out: selected.input.out } : {}),
+    ...(notify && selected && !planned ? {
+      onSpill: (inlineBytes: Bytes) => notify({ commandPath: selected.path, ...(level ? { level } : {}), format, inlineBytes, maxBytes })
+    } : {}) });
 }

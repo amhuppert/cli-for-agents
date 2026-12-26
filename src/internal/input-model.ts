@@ -4,7 +4,7 @@ import type { HelpFlag } from "../runtime/index.js";
 import { protocolLimits, type Issue } from "../results.js";
 import { bytes, id } from "../values.js";
 import type { Bytes } from "../values.js";
-import { assertFields, assertIdentifier, assertInvocation, assertRecord, assertSerializedLimit, assertText, frozenJson } from "./validation.js";
+import { assertFields, assertIdentifier, assertInvocation, assertRecord, assertSerializedLimit, assertText, contractCheck, frozenJson } from "./validation.js";
 
 export const frameworkFlags = Object.freeze({ help: "boolean", json: "boolean", version: "boolean", out: "value", file: "value" } as const);
 /** Retains input identity across the synchronous parser's refusal boundary. */
@@ -27,6 +27,64 @@ export function checkPath(path: string): void {
   if (["help", "version", "exit-codes"].includes(path.split(" ")[0]!)) throw new TypeError("Reserved command route.");
 }
 
+// The parser works from the detached, inert declaration. Retain custom tests
+// alongside snapshots without exposing an executable property in help or JSON.
+const predicates = new WeakMap<object, (text: string) => boolean>();
+
+/** A checked value whose acceptance test is supplied by the application. The
+ * pattern is display text. Use the returned value directly in a flag or argument. */
+export function matching(pattern: string, description: string, accepts: (text: string) => boolean) {
+  return contractCheck(() => {
+    assertText(pattern); assertText(description);
+    if (typeof accepts !== "function") throw new TypeError("Expected a pattern predicate.");
+    const value = Object.freeze({ kind: "pattern" as const, pattern, description });
+    predicates.set(value, accepts);
+    return value;
+  });
+}
+
+export function retainPredicates(original: Readonly<Record<string, Flag>>, copy: Readonly<Record<string, Flag>>,
+  args: readonly Argument[] = [], copiedArgs: readonly Argument[] = []): void {
+  const retain = (source: Argument | Flag, target: Argument | Flag): void => {
+    const accepts = predicates.get(source.value);
+    if (accepts) predicates.set(target.value, accepts);
+  };
+  for (const [key, flag] of Object.entries(original)) retain(flag, copy[key]!);
+  args.forEach((arg, i) => retain(arg, copiedArgs[i]!));
+}
+
+// Keep this grammar in step with ocaml/lib/pattern.ml. RegExp checks the
+// range order and repeat bounds after screening for portable syntax.
+function checkPattern(source: string): void {
+  const invalid = (): never => { throw new TypeError("Invalid or unsupported pattern."); };
+  if (/[^ -~]/u.test(source)) invalid();
+  const atom = /(?:\\[dDsSwW^$.*+?()[\]{}|\\/]|\[\^?[^\[\]\\]+\]|[^\\^$*+?()[\]{}|])(?:[?*+]|\{([1-9]\d{0,2})(?:,([1-9]\d{0,2})?)?\})?/uy;
+  for (let i = source.startsWith("^") ? 1 : 0; i < source.length; i = atom.lastIndex) {
+    if (i === source.length - 1 && source[i] === "$") break;
+    atom.lastIndex = i;
+    const token = atom.exec(source);
+    if (!token || token[0].startsWith("[^]") || Number(token[1]) > 255 || Number(token[2]) > 255) invalid();
+  }
+  try { new RegExp(source, "u"); } catch { invalid(); }
+}
+
+function absoluteUrl(value: string): boolean {
+  const scheme = /^[a-z][a-z0-9+.\-]*:/i.exec(value)?.[0];
+  if (!scheme || /[\s\p{Cc}\p{Cs}]/u.test(value)) return false;
+  const web = /^(?:https?|ftp|wss?):$/i.test(scheme);
+  if (!value.startsWith("//", scheme.length)) return !web;
+  const authority = value.slice(scheme.length + 2).split(/[/?#]/, 1)[0]!;
+  if (!authority) return !web;
+  const address = authority.slice(authority.lastIndexOf("@") + 1);
+  const parsed = /^(\[[a-f\d:.]+\]|[^:\[\]\\<>{}^|]+)(?::(\d*))?$/i.exec(address);
+  if (!parsed || Number(parsed[2]) > 65535) return false;
+  // Only delegate bracketed IPv6 syntax to the platform.
+  if (parsed[1]!.startsWith("[")) {
+    try { new URL("http://" + parsed[1]); } catch { return false; }
+  }
+  return true;
+}
+
 export function scalar(value: HelpFlag["value"], input: unknown): string | number | boolean {
   switch (value.kind) {
     case "boolean": if (typeof input === "boolean") return input; break;
@@ -35,8 +93,12 @@ export function scalar(value: HelpFlag["value"], input: unknown): string | numbe
     case "string": if (typeof input === "string" && (value.minLength === undefined || input.length >= value.minLength)
       && (value.maxLength === undefined || input.length <= value.maxLength)) return input; break;
     case "enum": if (typeof input === "string" && value.values.includes(input)) return input; break;
-    case "pattern": if (typeof input === "string" && new RegExp(value.pattern, "u").test(input)) return input; break;
-    case "url": if (typeof input === "string") { try { new URL(input); return input; } catch { /* refusal below */ } } break;
+    case "pattern": {
+      const accepts = predicates.get(value);
+      if (typeof input === "string" && (accepts ? accepts(input) === true : new RegExp(value.pattern, "u").test(input))) return input;
+      break;
+    }
+    case "url": if (typeof input === "string" && absoluteUrl(input)) return input; break;
     case "id": if (typeof input === "string") return id(value.domain, input); break;
     case "output-path":
     case "file": if (typeof input === "string" && input.length > 0 && !input.includes("\0")) return input; break;
@@ -84,7 +146,10 @@ function checkValue(value: Flag["value"]): void {
     case "enum":
       if (!Array.isArray(value.values) || !value.values.length || new Set(value.values).size !== value.values.length) throw new TypeError("Expected a nonempty unique enum inventory.");
       for (const item of value.values) assertText(item); break;
-    case "pattern": assertText(value.description); if (typeof value.pattern !== "string") throw new TypeError("Invalid pattern."); try { new RegExp(value.pattern, "u"); } catch { throw new TypeError("Invalid pattern."); } break;
+    case "pattern":
+      assertText(value.description); assertText(value.pattern);
+      if (!predicates.has(value)) checkPattern(value.pattern);
+      break;
     case "file": bytes(value.maxBytes); break;
     case "id": assertIdentifier(value.domain); break;
   }
@@ -134,12 +199,35 @@ export type FlagEntry = {
 };
 export type InputModel = {
   readonly spec: CommandSpec;
+  readonly outRefusal: string;
   readonly flags: Readonly<Record<string, FlagEntry>>;
   readonly selectors: Readonly<Record<string, readonly string[]>>;
 };
 
+function outputFlag(spec: CommandSpec, selectors: InputModel["selectors"], validation: boolean) {
+  const eligible = Object.entries(selectors)
+    .filter(([name]) => spec.levels?.[name]?.output === "artifact-eligible")
+    .map(([, names]) => names.map(name => "--" + name).join(" ")).join(" or ");
+  const twin = spec.effects === "write" ? spec.payload?.validatePath : undefined;
+  const check = twin ? ` Its check "${twin}" saves its JSON data with --json.` : "";
+  const path = validation ? twin : spec.path;
+  const refusal = spec.effects === "write" && !validation
+    ? `--out is not accepted by "${path}": a write prints its receipt so its outcome is never only in a file.` +
+      (twin ? ` Its check "${twin}" accepts --json --out <path>.` : "")
+    : `--out on "${path}" saves JSON data: its text output is bounded and printed inline. Add --json${eligible ? `, or select ${eligible} to save that level's text` : ""}.`;
+  let description = "With --json, save the JSON data to this file instead of printing it. " +
+    (eligible ? `Text is saved only with ${eligible}.` : "Text output is not saved.");
+  if (!validation) {
+    if (spec.output === "binary") description = "Save the exported bytes to this file." + check;
+    else if (spec.output) description = "Save the result to this file instead of printing it: its text rendering, or its JSON data with --json." + check;
+    else if (twin) description = `Only the check "${twin}" accepts --out, with --json: it saves the check's JSON data to this file.`;
+  }
+  description += " Relative paths resolve inside the artifact directory, which is created when needed; absolute paths must stay inside it. The parent directory must exist. An existing file there is replaced.";
+  return { description, refusal };
+}
+
 /** One inventory supplies parser tokens, help descriptors and invocation checks. */
-export function inputModel(spec: CommandSpec, globals: Readonly<Record<string, Flag>>): InputModel {
+export function inputModel(spec: CommandSpec, globals: Readonly<Record<string, Flag>>, validation = false): InputModel {
   checkFlags(spec.flags); checkFlags(globals);
   if (!Array.isArray(spec.args)) throw new TypeError("Expected finite argument inventory.");
   const names = new Set<string>(); let optional = false;
@@ -155,7 +243,7 @@ export function inputModel(spec: CommandSpec, globals: Readonly<Record<string, F
   const add = (name: string, definition: ModelFlag, source: HelpFlag["source"], target = name, global = false): void => {
     if (Object.hasOwn(entries, name)) throw new TypeError("Generated/global/domain name collision.");
     const v = definition.value;
-    entries[name] = Object.freeze({ definition: frozenJson(definition), target, global, help: frozenJson<HelpFlag>({ name, description: definition.description,
+    entries[name] = Object.freeze({ definition: v.kind === "pattern" ? definition : frozenJson(definition), target, global, help: frozenJson<HelpFlag>({ name, description: definition.description,
       kind: v.kind === "boolean" ? "boolean" : "value", source, required: definition.required === true,
       repeatable: definition.repeatable === true, value: v,
       ...(definition.fileSource ? { fileAlternative: { name: `${name}-file`, maxBytes: definition.fileSource.maxBytes } } : {}),
@@ -188,8 +276,12 @@ export function inputModel(spec: CommandSpec, globals: Readonly<Record<string, F
     }
   }
   if (spec.payload !== undefined) {
-    assertRecord(spec.payload); assertFields(spec.payload, spec.effects === "write" ? ["maxBytes", "validatePath", "examples"] : ["maxBytes", "examples"], ["schema", "textInput"]);
+    assertRecord(spec.payload); assertFields(spec.payload, spec.effects === "write" ? ["maxBytes", "validatePath", "examples"] : ["maxBytes", "examples"], ["schema", "textInput", "combinedWhy"]);
     bytes(spec.payload.maxBytes);
+    if (spec.payload.combinedWhy !== undefined) {
+      assertText(spec.payload.combinedWhy);
+      assertSerializedLimit(spec.payload.combinedWhy, protocolLimits.diagnosticSummary);
+    }
     if (!Array.isArray(spec.payload.examples) || !spec.payload.examples.length) throw new TypeError("Payloads require examples.");
     for (const example of spec.payload.examples) {
       assertRecord(example); assertFields(example, ["payload", "why"]); assertText(example["why"]);
@@ -214,8 +306,9 @@ export function inputModel(spec: CommandSpec, globals: Readonly<Record<string, F
     add("file", { description: "Read structured payload from a file or stdin (-).", value: { kind: "file", maxBytes: spec.payload.maxBytes }, required: text === undefined }, "payload");
   }
   for (const name of ["help", "json", "version"] as const) add(name, { description: `${name} output.`, value: { kind: "boolean" } }, "framework");
-  if (spec.output !== undefined || Object.values(spec.levels ?? {}).some(l => l.output === "artifact-eligible")) add("out", { description: "Write artifact to this output destination. Relative paths resolve inside the artifact directory, which is created when needed; absolute paths must stay inside it. The destination's parent directory must exist. Existing files are reused only when their bytes are identical; they are never overwritten.", value: { kind: "output-path" } }, "framework");
-  return Object.freeze({ spec, flags: Object.freeze(entries), selectors: Object.freeze(selectors) });
+  const out = outputFlag(spec, selectors, validation);
+  if (spec.output || spec.effects === "read" || spec.payload) add("out", { description: out.description, value: { kind: "output-path" } }, "framework");
+  return Object.freeze({ spec, flags: Object.freeze(entries), selectors: Object.freeze(selectors), outRefusal: out.refusal });
 }
 
 export type InputSource = { readonly kind: "argument" | "flag" | "global" | "payload"; readonly name: string; readonly path: string; readonly maxBytes: Bytes };
@@ -229,7 +322,7 @@ export type CheckedInput = {
 };
 
 /** Checks caller/example records without reading a selected source or environment. */
-export function checkCaller(model: InputModel, caller: object, suggestion: boolean): CheckedInput {
+export function checkCaller(model: InputModel, caller: object, suggestion: boolean, jsonExport = false): CheckedInput {
   const input = frozenJson(caller); assertRecord(input);
   assertFields(input, [], ["args", "flags", "file", "level", "out", "passthrough"]);
   const suppliedArgs = Object.hasOwn(input, "args") ? input["args"] : {}; const suppliedFlags = Object.hasOwn(input, "flags") ? input["flags"] : {};
@@ -309,7 +402,11 @@ export function checkCaller(model: InputModel, caller: object, suggestion: boole
     extra.level = input["level"];
   }
   if (input["out"] !== undefined) {
-    if (model.spec.output === undefined && (extra.level === undefined || model.spec.levels?.[extra.level]?.output !== "artifact-eligible")) throw new TypeError("Output path requires artifact-eligible selection.");
+    if (!jsonExport && !model.spec.output && (!extra.level || model.spec.levels?.[extra.level]?.output !== "artifact-eligible")) {
+      const message = new TextEncoder().encode(JSON.stringify(model.outRefusal)).length <= protocolLimits.diagnosticSummary
+        ? model.outRefusal : "--out needs --json here. See --help.";
+      throw new InputValidationError("out", ["out"], message);
+    }
     extra.out = scalar(model.flags["out"]!.definition.value, input["out"]) as string;
   }
   if (model.spec.passthrough) {

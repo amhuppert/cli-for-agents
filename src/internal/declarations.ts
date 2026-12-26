@@ -1,9 +1,10 @@
 import type { Command, CommandBuilder, CommandFamily, CommandSpec, Flow, Group } from "../commands.js";
 import type { ErrorCatalog, ErrorDefinitions, FamilyCode } from "../results.js";
 import type { Flag } from "../input.js";
-import { checkCaller, checkFlags, checkPath, inputModel } from "./input-model.js";
+import { checkCaller, checkFlags, checkPath, inputModel, retainPredicates } from "./input-model.js";
 import type { InputModel } from "./input-model.js";
-import { assertFields, assertIdentifier, assertRecord, assertText, frozenJson } from "./validation.js";
+import { protocolLimits } from "../results.js";
+import { assertNonnegativeInteger, assertFields, assertIdentifier, assertRecord, assertText, frozenJson } from "./validation.js";
 
 type Metadata = Pick<CommandSpec, "path" | "summary" | "description" | "related" | "skills" | "sections" | "dynamicHelp">;
 export type CommandData = { readonly family: object; readonly model: InputModel; readonly examples: readonly object[]; readonly handler: () => Promise<unknown> };
@@ -62,11 +63,18 @@ export function checkMetadata(value: Metadata): void {
 export function makeFamily<Contexts, D extends ErrorDefinitions, G extends Readonly<Record<string, Flag>>>(options: { readonly errors: ErrorCatalog<D>; readonly globalFlags: G }): CommandFamily<Contexts, D, G> {
   // The catalog remains owned by defineErrors; this boundary retains its identity.
   if (!options.errors || !Object.isFrozen(options.errors) || typeof options.errors.error !== "function") throw new TypeError("Expected a checked error catalog.");
-  const globalFlags = frozenJson(options.globalFlags); checkFlags(globalFlags);
+  const globalFlags = frozenJson(options.globalFlags);
+  retainPredicates(options.globalFlags, globalFlags);
+  checkFlags(globalFlags);
   const defineCommand: CommandBuilder<Contexts, D, G> = (spec, binding) => {
     const snapshot = frozenJson(spec); assertRecord(snapshot);
-    assertFields(snapshot, ["path", "summary", "description", "requires", "effects", "args", "flags"], ["related", "skills", "sections", "dynamicHelp", "passthrough", "output", "payload", "levels", "presentation"]);
+    assertFields(snapshot, ["path", "summary", "description", "requires", "effects", "args", "flags"], ["maxBytes", "failureDetail", "related", "skills", "sections", "dynamicHelp", "passthrough", "output", "payload", "levels", "presentation"]);
     checkMetadata(snapshot);
+    if (snapshot.failureDetail !== undefined) assertNonnegativeInteger(snapshot.failureDetail);
+    if (snapshot.maxBytes !== undefined) {
+      assertNonnegativeInteger(snapshot.maxBytes);
+      if (snapshot.maxBytes < protocolLimits.minimumOutput) throw new TypeError("Invalid command output budget.");
+    }
     if (snapshot.requires !== "none") checkPath(snapshot.requires);
     if (!["read", "write"].includes(snapshot.effects)) throw new TypeError("Invalid command effects.");
     if (snapshot.presentation !== undefined && (snapshot.presentation !== "outcome" && snapshot.presentation !== "query"
@@ -74,6 +82,7 @@ export function makeFamily<Contexts, D extends ErrorDefinitions, G extends Reado
     if (snapshot.output !== undefined && snapshot.output !== "binary" && snapshot.output !== "artifact-eligible") throw new TypeError("Invalid output kind.");
     if (snapshot.passthrough !== undefined && snapshot.passthrough !== true) throw new TypeError("Invalid passthrough marker.");
     if (typeof binding.handler !== "function") throw new TypeError("Expected lazy handler function.");
+    retainPredicates(spec.flags, snapshot.flags, spec.args, snapshot.args);
     const model = inputModel(snapshot, globalFlags);
     const examples = frozenJson(binding.examples);
     if (!Array.isArray(examples) || examples.length === 0) throw new TypeError("Commands require examples.");

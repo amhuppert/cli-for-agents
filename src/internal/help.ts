@@ -1,12 +1,34 @@
-import type { Cli, HelpNode, ReferenceSelection } from "../runtime/index.js";
-import type { Command } from "../commands.js";
+import type { Cli, HelpFlag, HelpNode, ReferenceSelection } from "../runtime/index.js";
+import type { Command, CommandSpec } from "../commands.js";
 import { cliConfiguration, cliRegistry, registryState } from "./registry.js";
 import { commandData, flowSteps } from "./declarations.js";
 import { makeInvocation, renderReference } from "./invocations.js";
 import { bytes, milliseconds } from "../values.js";
+import type { JsonValue } from "../values.js";
 import { assertFields, assertRecord, assertText, frozenJson } from "./validation.js";
 import { exitTaxonomy, exitCodeForClass } from "./exit-codes.js";
 import { kernelErrors } from "../results.js";
+
+/** Emit documentation fields in wire order, independent of the order of the
+ * declaration. Keep the contents of example payloads in their original order. */
+function payloadHelp(payload: NonNullable<CommandSpec["payload"]>): NonNullable<HelpNode["payload"]> {
+  const { maxBytes, validatePath, examples, textInput, schema } = payload;
+  const example = ({ payload, why }: typeof examples[number]) => ({ payload, why });
+  return {
+    maxBytes, ...(validatePath ? { validatePath } : {}),
+    examples: [example(examples[0]), ...examples.slice(1).map(example)],
+    ...(textInput ? { textInput: { flag: textInput.flag, field: textInput.field, description: textInput.description } } : {}),
+    ...(schema ? { schema } : {}),
+  };
+}
+
+// Tags and lower bounds precede the remaining value attributes in both projections.
+function valueHelp<V extends HelpFlag["value"]>(value: V): V {
+  return Object.assign({ kind: value.kind },
+    value.kind === "integer" && value.min !== undefined ? { min: value.min } : {},
+    value.kind === "string" && value.minLength !== undefined ? { minLength: value.minLength } : {},
+    value.kind === "pattern" ? { pattern: value.pattern } : {}, value);
+}
 
 export function projectHelp<Contexts>(cli: Cli<Contexts>, path: string): HelpNode {
   const state = registryState(cliRegistry(cli));
@@ -28,11 +50,11 @@ export function projectHelp<Contexts>(cli: Cli<Contexts>, path: string): HelpNod
   const artifactPolicy = options.output.artifacts;
   const flags = Object.values((model ?? hubModel)?.flags ?? {})
     .filter(entry => model || entry.global || entry.help.source === "framework" && entry.help.kind === "boolean")
-    .map(entry => entry.help.name === "out" && !("resolve" in artifactPolicy)
-      ? { ...entry.help, description: `${entry.help.description} Artifact directory: ${JSON.stringify(artifactPolicy.directory)}.` }
-      : entry.help);
+    .map(({ help }) => help.name === "out" && !("resolve" in artifactPolicy)
+      ? { ...help, description: `${help.description} Artifact directory: ${JSON.stringify(artifactPolicy.directory)}.` }
+      : { ...help, value: valueHelp(help.value) });
   const args = (spec?.args ?? []).map(arg => ({ name: arg.name, description: arg.description,
-    required: arg.required !== false && arg.default === undefined, variadic: arg.variadic === true, value: arg.value, ...(arg.default !== undefined ? { default: arg.default } : {}) }));
+    required: arg.required !== false && arg.default === undefined, variadic: arg.variadic === true, value: valueHelp(arg.value), ...(arg.default !== undefined ? { default: arg.default } : {}) }));
   const usage = [state.name, path, ...args.map(arg => `${arg.required ? "<" : "["}${arg.name}${arg.variadic ? "..." : ""}${arg.required ? ">" : "]"}`),
     ...flags.filter(flag => flag.required).map(flag => {
       const inline = `--${flag.name}${flag.valuePlaceholder ? ` ${flag.valuePlaceholder}` : ""}`;
@@ -48,8 +70,12 @@ export function projectHelp<Contexts>(cli: Cli<Contexts>, path: string): HelpNod
       if (!(error instanceof TypeError)) throw error;
       // Declaration examples may contain credentials or non-runnable placeholders.
       // Never mint a runnable reference for those inputs or expose secret values.
-      const template = { ...input } as Record<string, import("../values.js").JsonValue>;
-      const flags = { ...template["flags"] as Record<string, import("../values.js").JsonValue> | undefined };
+      const supplied = input as Record<string, JsonValue>;
+      const template: Record<string, JsonValue> = {};
+      for (const key of ["args", "flags", "file", "level", "out", "passthrough"]) {
+        if (Object.hasOwn(supplied, key)) template[key] = supplied[key]!;
+      }
+      const flags = { ...template["flags"] as Record<string, JsonValue> | undefined };
       for (const [name, entry] of Object.entries(model!.flags)) if (entry.definition.secret && Object.hasOwn(flags, name)) flags[name] = `<${name}>`;
       if (template["flags"]) template["flags"] = flags;
       return Object.freeze({ template: frozenJson(template), why });
@@ -58,7 +84,7 @@ export function projectHelp<Contexts>(cli: Cli<Contexts>, path: string): HelpNod
   const flows = (options.flows ?? []).map(flow => ({ id: flow.id,
     steps: flowSteps(flow).map(step => ({ path: step.command.spec.path, description: step.description })) }))
     .filter(flow => node.command && flow.steps.some(step => step.path === path || node.kind === "validation" && step.path === spec?.path));
-  const related = [...(metadata?.related ?? [])];
+  const related = (metadata?.related ?? []).map(({ path, description }) => ({ path, description }));
   const addEdge = (target: string, description: string): void => {
     if (target !== path && !related.some(edge => edge.path === target)) related.push({ path: target, description });
   };
@@ -67,12 +93,16 @@ export function projectHelp<Contexts>(cli: Cli<Contexts>, path: string): HelpNod
     node.kind === "validation" ? "Apply this payload." : "Validate this payload before applying it.");
   // Preserve example invocation identities; freezing JSON would erase their token provenance.
   return Object.freeze({ ...frozenJson({ path, kind: node.kind, summary: node.summary, description: node.description,
-    usage: [usage], children, related, flags, arguments: args, skills: metadata?.skills ?? [], sections: metadata?.sections ?? [],
+    usage: [usage], children, related, flags, arguments: args,
+    skills: (metadata?.skills ?? []).map(({ path, readWhen }) => ({ path, readWhen })),
+    sections: (metadata?.sections ?? []).map(section => section.kind === "list"
+      ? { kind: section.kind, title: section.title, items: section.items }
+      : { kind: section.kind, title: section.title, paragraphs: section.paragraphs }),
     dynamicHelp: metadata?.dynamicHelp === true, flows,
     ...(spec ? { effects: node.kind === "validation" ? "read" as const : spec.effects,
       presentation: node.kind === "validation" || spec.effects === "write" ? "outcome" as const : spec.presentation ?? "query",
       levels: Object.fromEntries(Object.entries(model!.selectors).map(([name, selectors]) => [name, { selectors, output: spec.levels![name]!.output }])),
-      ...(spec.payload ? { payload: spec.payload } : {}), ...(spec.output ? { output: spec.output } : {}) } : {}),
+      ...(spec.payload ? { payload: payloadHelp(spec.payload) } : {}), ...(spec.output ? { output: spec.output } : {}) } : {}),
   }), examples: Object.freeze(examples) });
 }
 
@@ -108,7 +138,7 @@ export function renderHelp<Contexts>(cli: Cli<Contexts>, path: string, documente
 /** Catalog inventory shared by offline exit-codes and reference output. */
 export function exitCodeInventory<Contexts>(cli: Cli<Contexts>) {
   const errors = Object.fromEntries(Object.entries({ ...kernelErrors, ...cliConfiguration(cli).family.errors.definitions })
-    .map(([code, entry]) => [code, { ...entry, exitCode: exitCodeForClass(entry.exitClass) }]));
+    .map(([code, { exitClass, description }]) => [code, { exitClass, description, exitCode: exitCodeForClass(exitClass) }]));
   return frozenJson({ exits: exitTaxonomy, errors });
 }
 export function renderExitCodes<Contexts>(cli: Cli<Contexts>): string {

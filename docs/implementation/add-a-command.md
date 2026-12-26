@@ -262,12 +262,17 @@ directory yourself: when a response spills, uses `--out`, or exports binary data
 delivery refuses a directory inside a forbidden root, then creates the directory and
 its missing ancestors. A response that fits inline never touches it. Domain storage
 setup stays the application's (the example's `init` creates only `data`). `--out`
-obeys the same canonical containment and collision rules, and its own nested parent
-directory must already exist. `binaryArtifact({ bytes, mediaType, basename, summary })` always writes an
+can replace an existing regular file inside the artifact directory. Its parent
+must already exist. Names starting with 64 lowercase hexadecimal digits and a
+hyphen are reserved for automatic artifacts, which only reuse identical bytes.
+`binaryArtifact({ bytes, mediaType, basename, summary })` always writes an
 artifact; declare `output: 'binary'`. See the [export handler](../../examples/local-workspace/export.handler.ts).
-A command whose ordinary result can be large (a transcript, a log) declares
-`output: 'artifact-eligible'` to accept `--out` without a level. Its handler changes
-nothing: delivery writes the text rendering in text mode and the data with `--json`.
+Every read and generated check accepts `--json --out <path>` at any level.
+To save a transcript or log in text mode, declare `output: 'artifact-eligible'`
+on the command or selected level. Delivery writes the text rendering in text
+mode and the data with `--json`. A bounded write directs callers to its check.
+Set `maxBytes` on a command to override the CLI output budget and `failureDetail`
+to change the byte allowance for a text failure's body.
 Use `page` on already-paged data with a read-only `invocation` reveal when cut.
 
 ## 4. Add guidance only where it applies

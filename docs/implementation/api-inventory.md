@@ -1,6 +1,6 @@
 # Canonical API and runtime ownership inventory
 
-Ownership map for the 40 functions and two constant objects across the four package
+Ownership map for the 41 functions and two constant objects across the four package
 surfaces. All listed functions have implemented owners; no public path reaches the
 unused private scaffold helper. No deep import below the four package export paths is
 a supported consumer API. Source signatures are canonical, not copies in this
@@ -19,6 +19,7 @@ document; reconcile this map against `src` when a public signature changes.
 | root | protocolLimits | kernel-values | Canonical UTF-8 serialized field/output limits, including a command's payload examples together; ingress and delivery |
 | root | recoveryFacts | kernel-values | Bounded app-reported IDs; write handlers/execution |
 | root | commandsFor | registry-parser | Binds context map/catalog/globals; consumers |
+| root | matching | registry-parser | Predicate-backed pattern with a printable representation for help |
 | root | defineGroup | registry-parser | Static group/help declaration; consumers |
 | root | defineFlow | registry-parser | Reference-sequence metadata; consumers |
 | root | invocation | registry-parser | Exact, credential-safe registered command reference; guidance/paging |
@@ -33,7 +34,7 @@ document; reconcile this map against `src` when a public signature changes.
 | runtime | createCli | runtime-composition | Synchronous graph/shape construction via registry; consumers |
 | runtime | runCli | runtime-composition | Resolve/execute/hook/finalize/arbitrate/assemble/deliver; process adapter/testkit |
 | runtime | nodeHost | node-host | Lazy bounded Node capabilities; runCli and reference tooling |
-| runtime | main | process-adapter | Drain streams, EPIPE, exit, optional compile cache; executables |
+| runtime | main | process-adapter | Optional argv and onSpill, stream draining, EPIPE, exit and compile cache |
 | runtime | helpNode | help-reference | Structured static registry projection; runtime offline route |
 | runtime | commandReference | help-reference | Offline marker-block content for the whole CLI or a `{ commands }` selection with twins/ancestors; reference tooling |
 | runtime | validateReferences | help-reference | Async file existence/canonical containment for selected nodes' skills via lazy/injected host, and decoding of selected payload commands' examples through their lazy decoders (loads those handler modules; runs no runner, acquires no context); build/check tooling |
@@ -68,7 +69,7 @@ policy resolver or artifact writer exists.
 | runners | HandlerContext, HandlerInput, HandlerModule, MutationHandler, MutationModule, ReadHandler, WriteHandler, PayloadHandlerInput, PayloadReadHandler, PayloadReadModule | execution-lifecycle |
 | results | AnyCommitReport, AnyEnvelope, AnyFailure, AnyResult, AnySuccess, CliError, CommitReport, Effect, Envelope, ErrorCatalog, ErrorDefinitions, FamilyCode, KernelCode, ErrorOptions, ExitClass, ExitCode, Failure, Issue, OperationEffect, SuccessfulEffect, WriteEffect, OperationOutcome, CompactRecovery, ReportedRecovery, UnknownAcknowledgment, RecoveryReference, ResponseError, SecondaryFailure, Preparation, Prepared, Result, Success | kernel-values owns constructors/catalog/recovery; execution-lifecycle owns preparation/provenance; response-assembly owns envelopes/classification |
 | disclosure | AnyPayload, AnyBinaryArtifactRequest, BinaryArtifactRequest, ArtifactManifest, ArtifactPolicy, Elision, ResolvedArtifactPolicy, Omission, Page, Payload, Total | page-disclosure (page/omission/elision); artifact-delivery (policy/request/manifest); response-assembly (payload) |
-| runtime host/context | Environment, Host, ContextProvider, ContextProviders, SelectedContext, InputFileSource, PostOperationContext, GuidanceProvider, ArtifactPolicySource, CliOptions, Cli, RunRequest, ResolvedRunRequest, RenderedText, RunResult | node-host (capabilities); execution-lifecycle (acquisition/lifetime and immutable nonsecret file origins); runtime-composition (wiring); artifact-delivery (bounded RenderedText/RunResult) |
+| runtime host/context | Environment, Host, ContextProvider, ContextProviders, SelectedContext, InputFileSource, PostOperationContext, GuidanceProvider, ArtifactPolicySource, CliOptions, Cli, MainOptions, Spill, RunRequest, ResolvedRunRequest, RenderedText, RunResult | node-host (capabilities), execution-lifecycle (acquisition/lifetime and immutable nonsecret file origins), runtime-composition (wiring), artifact-delivery (bounded RenderedText/RunResult) |
 | runtime help/reference | HelpContextProvider, HelpContext, DocumentationRoot, HelpFlag, HelpArgument, HelpNode, ReferenceIssue, ReferenceValidation, ReferenceHost, ReferenceOptions, ReferenceSelection, ReferenceWriteResult | help-reference |
 | guidance | Hint, Instruction, RuleId, Reminder, ReminderList, HandlerGuidance, FinalGuidance, WireGuidance, ReminderRuleDefinition, ReminderRule, SteeringDefinition, SteeringRule, GuidanceRule, ConflictingInstruction, GuidanceConflict, GuidanceEvent, GuidanceEventSink, RuleRegistration, RuleFiring, ConflictEvent, FiringSink, ConflictSink, GuidanceProvenance, GuidanceCandidate, EvaluatedGuidance, GuidanceEvaluation | guidance-candidates owns rules/evaluation; response-assembly owns final selection; kernel-values owns bounded hint/instruction constructors |
 | testing host | HostCall, TestHost | node-host owns implemented file/clock/sleep capabilities and recording; consumer-testkit consumes them |

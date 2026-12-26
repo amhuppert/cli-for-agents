@@ -12,7 +12,7 @@ accepts<Preparation<void, "REFUSED">>({ ok: false, error: refusal.error, hint: h
 // Successful preparations may add a JSON-safe preview and check-only guidance; the value stays opaque.
 interface Counts { readonly records: number; readonly planned: readonly string[] }
 declare const counts: Counts;
-accepts<Preparation<Map<string, object>, "REFUSED", Counts>>({ ok: true, value: new Map(), preview: counts });
+accepts<Preparation<Map<string, object>, "REFUSED", Counts>>({ ok: true, value: new Map(), preview: counts, text: "Prepared." });
 accepts<Preparation<{ close(): void }>>({ ok: true, value: { close() {} }, preview: { records: 2, nested: [null, true, "x"] } });
 accepts<Preparation<{ close(): void }>>({ ok: true, value: { close() {} }, preview: null });
 accepts<Preparation<void, "REFUSED">>({ ok: true, value: undefined, hint: hint(invocation(status, {}), "Inspect status before applying") });

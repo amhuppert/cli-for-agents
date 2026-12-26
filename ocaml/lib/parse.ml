@@ -33,10 +33,14 @@ type 'a resolution = Offline of route | Run of 'a * selection | Invalid of issue
 exception Invalid_input of issue
 
 let reject ?path msg =
-  let msg =
-    bounded msg "Usage details omitted. See --help for accepted commands and inputs."
+  let diagnostic =
+    match bounded msg "" with
+    | "" ->
+        issue usage.code
+          "Usage details omitted; use --help to inspect accepted commands and inputs."
+    | detail -> issue ?path "invalid_value" detail
   in
-  raise (Invalid_input (issue ?path "invalid_value" msg))
+  raise (Invalid_input diagnostic)
 
 let flag_values flags key = Option.value ~default:[] (List.assoc_opt key flags)
 let first flags k = match flag_values flags k with [] -> None | x :: _ -> Some x
@@ -128,22 +132,32 @@ let field_path d =
 
 let check_value d s =
   if not (accepts d.shape s) then
-    reject ~path:(field_path d)
+    reject
+      ~path:[ Key (source_key d.source); Key d.name ]
       (bounded
-         ("Invalid " ^ label d ^ ". Expected " ^ expected d.shape ^ ".")
-         ("Invalid " ^ label d ^ ". See --help for accepted values."))
+         ("Invalid " ^ label d ^ "; expected " ^ expected d.shape ^ ".")
+         ("Invalid " ^ label d ^ "; see --help for accepted values."))
 
 (* Local delta. [json_export] permits an explicit destination for data the
    caller will deliver as JSON, whatever level is selected. *)
 let select ?(json_export = false) (m : model) raw =
   let chosen = ref [] and values = ref [] and files = ref [] in
+  (* Report malformed flags in caller order. Keep declaration order for
+     required inputs and for the file origins seen by the handler. *)
+  List.iter
+    (fun (name, xs) ->
+      let f = List.find (fun f -> f.desc.name = name) m.flags in
+      List.iter (check_value f.desc) xs;
+      if f.role = Selector then (
+        if xs <> [ "true" ] then reject "Detail selectors must be selected, not negated.";
+        chosen := name :: !chosen))
+    raw.flags;
   let add d xs =
-    List.iter (check_value d) xs;
+    if d.source = Argument then List.iter (check_value d) xs;
     let alternative =
       Option.bind d.file_max (fun _ -> first raw.flags (d.name ^ "-file"))
     in
-    if xs <> [] && alternative <> None then
-      reject ("Supply --" ^ d.name ^ " or --" ^ d.name ^ "-file only once.");
+    if xs <> [] && alternative <> None then reject "Inline and file inputs are exclusive.";
     (if d.required && xs = [] && alternative = None && d.env = None then
        let field =
          if d.source = Payload then "payload file --file"
@@ -173,21 +187,17 @@ let select ?(json_export = false) (m : model) raw =
       let xs = flag_values raw.flags d.name in
       match f.role with
       | Declared -> add d xs
-      | Selector when xs <> [] ->
-          if xs <> [ "true" ] then
-            reject "Detail selectors must be selected, not negated.";
-          chosen := d.name :: !chosen
       | Payload_field when d.file_max <> None ->
+          let limit = Option.get d.file_max in
           List.iter
             (fun s ->
-              check_value d s;
-              if String.length s > Option.get d.file_max then
+              if String.length s > limit then
                 reject ~path:(field_path d)
-                  ("Flag --" ^ d.name ^ " exceeds its byte limit."))
+                  (Printf.sprintf "Flag --%s exceeds the %d-byte limit." d.name limit))
             xs;
           values := (d, xs) :: !values
       | Payload_field -> add d xs
-      | _ -> List.iter (check_value d) xs)
+      | _ -> ())
     m.flags;
   (match m.payload with
   | Some { text_input = Some (k, _, _); _ } ->
@@ -303,11 +313,10 @@ let walk g tokens =
             | Some x, _ -> (x, tail)
             | None, _ when f.Fact.boolean -> ("true", tail)
             | None, x :: rest when not (is_option x) -> (x, rest)
-            | _ -> reject "Missing flag value. Use equals for a leading dash."
+            | _ -> reject "Missing flag value; use equals for a leading dash."
           in
           let old = flag_values flags key in
-          if old <> [] && not f.Fact.repeatable then
-            reject ("Duplicate flag --" ^ key ^ ".");
+          if old <> [] && not f.Fact.repeatable then reject "Duplicate flag.";
           scan path place options offline pos
             ((key, x :: old) :: List.remove_assoc key flags)
             tail)
@@ -343,7 +352,7 @@ let walk g tokens =
     | Some "true" -> true
     | _ ->
         reject ~path:[ Key "flags"; Key k ]
-          ("Invalid flag --" ^ k ^ ". Expected true or false.")
+          ("Invalid flag --" ^ k ^ "; expected true or false.")
   in
   let help = flag "help" and version = flag "version" in
   let format = if flag "json" then Json else Text in

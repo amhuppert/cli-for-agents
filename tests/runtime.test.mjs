@@ -102,6 +102,26 @@ test('undersized budget is refused before executing or collecting hooks', async 
   assert.equal(wire(result).error.code, 'KERNEL_USAGE');
   assert.deepEqual(x.events, []);
 });
+test('declarations enforce the command budget floor and a nonnegative diagnostic allowance', () => {
+  for (const spec of [{ maxBytes: 8191 }, { maxBytes: 9000.5 }, { failureDetail: -1 }, { failureDetail: Infinity }]) {
+    assert.throws(() => fixture({ spec }), TypeError);
+  }
+  assert.doesNotThrow(() => fixture({ spec: { maxBytes: bytes(8192), failureDetail: bytes(0) } }));
+});
+test('an unplanned spill reports the command limit once, even when publication and the observer fail', async () => {
+  const x = fixture({ budget: bytes(32768), spec: { maxBytes: bytes(8192) },
+    artifacts: { resolve: () => { throw Error('unavailable'); } },
+    run: () => ({ ok: true, data: 'x'.repeat(9000) }) });
+  const spills = [];
+  const result = await run(x, ['inspect', '--json'], { onSpill: async spill => {
+    spills.push(spill);
+    throw Error('observer');
+  } });
+  assert.equal(wire(result).error.code, 'KERNEL_OUTPUT');
+  assert.equal(spills.length, 1);
+  assert.ok(spills[0].inlineBytes > 9000);
+  assert.deepEqual(spills[0], { commandPath: 'inspect', format: 'json', inlineBytes: spills[0].inlineBytes, maxBytes: 8192 });
+});
 test('offline JSON help and huge usage remain bounded envelopes', async () => {
   const x = fixture({ spec: { description: 'é'.repeat(16000) } });
   for (const argv of [['inspect', '--help', '--json'], ['inspect', '--' + 'x'.repeat(20000), '--json']]) {
@@ -129,12 +149,14 @@ test('a command whose own output is artifact-eligible accepts --out without a le
   assert.equal(wire(result).payload.artifact.contains, 'data');
   assert.deepEqual(JSON.parse(new TextDecoder().decode(json.host.filesSnapshot()['/artifacts/notes.json'])), { title: 'Notes' });
 });
-test('a command that declares no artifact output still refuses --out', async () => {
+test('a bounded read exports JSON, but explains how to save when called in text mode', async () => {
   const x = fixture();
-  const result = await run(x, ['inspect', '--out', 'notes.md', '--json']);
-  assert.equal(result.exitCode, 2);
-  assert.equal(wire(result).error.code, 'KERNEL_USAGE');
+  const refused = await run(x, ['inspect', '--out=notes']);
+  assert.equal(refused.exitCode, 2);
+  assert.match(refused.stderr, /Add --json/);
   assert.deepEqual(x.events, []);
+  const result = await run(x, ['inspect', '--out=notes', '--json']);
+  assert.equal(wire(result).payload.artifact.contains, 'data');
 });
 test('omitted host uses Node capabilities without process output', async () => {
   let observed = false;

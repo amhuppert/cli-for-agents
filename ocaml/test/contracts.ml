@@ -606,6 +606,24 @@ let wire () =
       "{\"ok\":true}";
       "{\"ok\":false,\"effect\":\"read\",\"reminders\":[],\"error\":{}}";
     ];
+  let inline data =
+    {|{"ok":true,"effect":"read","payload":{"kind":"inline","data":|} ^ data
+    ^ {|},"reminders":[],"issues":[]}|}
+  in
+  let data =
+    `Assoc
+      [
+        ( "\xed\xbf\xbf",
+          `List [ `Float 1e20; `String "\xed\xa0\x80"; `String {|\udfff|}; `String "🌍" ]
+        );
+      ]
+  in
+  let json = inline (Ecma.bytes (Ecma.encode data)) in
+  (match decode_envelope json with
+  | Ok envelope -> assert (Ecma.bytes (Ecma.encode envelope) = json)
+  | Error reason -> failwith reason);
+  bad (inline "\"\xed\xa0\x80\"");
+  bad (inline {|{"\ud800":0,"\uD800":1}|});
   let good = (exercise (cli []) [ "doctor" ]).stdout in
   List.iter
     (fun field -> bad ("{" ^ field ^ "," ^ String.sub good 1 (String.length good - 1)))

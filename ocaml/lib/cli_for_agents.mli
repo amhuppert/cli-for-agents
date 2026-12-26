@@ -373,13 +373,23 @@ module Input : sig
   val enum : (string * 'a) list -> 'a value
 
   val pattern : description:string -> string -> string value
-  (** Patterns use OCaml [Str] syntax and match the entire token. *)
+  (** An unanchored search with ECMAScript Unicode semantics. The portable subset accepts
+      printable ASCII literals, dot, character classes and ranges without escapes or
+      nested brackets, escaped syntax characters, digit, word and whitespace escapes with
+      their complements, optional start and end anchors, and greedy quantifiers with
+      explicit counts from 1 to 255. Other syntax raises [Contract_error] at declaration.
+  *)
 
   val matching : description:string -> pattern:string -> (string -> bool) -> string value
   (** Tokens the predicate accepts. Help prints [pattern], the same rule as a regular
       expression in the syntax a reader knows. *)
 
   val url : string value
+  (** Require an ASCII scheme and colon, and reject whitespace and controls. HTTP, HTTPS,
+      FTP, WS and WSS also require a nonempty authority after two slashes. A nonempty
+      authority needs a host or bracketed IPv6 address, with optional credentials and
+      decimal port up to 65535. *)
+
   val id : domain:string -> string value
   val file : max_bytes:int -> string value
   val arg : string -> string -> 'a value -> 'a field
@@ -596,7 +606,9 @@ type run_result = { stdout : string; stderr : string; exit_code : int; envelope 
 
 val decode_envelope : string -> (json, string) result
 (** Validate untrusted JSON, including operation, recovery, error and artifact
-    correlations. Decoding grants no filesystem or command authority. *)
+    correlations. As in [run_result], escaped isolated units in reply data are represented
+    internally as WTF-8. Input bytes must be valid UTF-8. Decoding grants no filesystem or
+    command authority. *)
 
 val run :
   ?host:Host.t ->

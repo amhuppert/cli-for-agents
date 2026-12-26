@@ -1,5 +1,6 @@
 import type { RegistryNode } from "./registry.js";
-import { checkCaller, invalidInput, isName, scalar } from "./input-model.js";
+import { protocolLimits } from "../results.js";
+import { InputValidationError, checkCaller, invalidInput, isName, scalar } from "./input-model.js";
 import type { CheckedInput, FlagEntry } from "./input-model.js";
 
 /** json is the production selection. explicitJson is defined only for exactly one
@@ -18,6 +19,7 @@ function editDistance(a: string, b: string): number {
  * for --if-revision) or is a near miss in spelling. At most three, the closest first; the
  * generic "file" suffix alone is no resemblance. */
 function similarFlags(unknown: string, accepted: readonly string[]): string[] {
+  if (unknown.length > 128) return [];
   const words = (name: string): string[] => name.split("-").filter(word => word.length > 2 && word !== "file");
   const mine = new Set(words(unknown));
   return accepted.map(name => ({ name, shared: words(name).filter(word => mine.has(word)).length, distance: editDistance(unknown, name) }))
@@ -46,10 +48,21 @@ function tokenValue(definition: FlagEntry["definition"]["value"], token: string 
   } catch (error) { if (!(error instanceof TypeError)) throw error; throw invalidInput(definition, label, path); }
 }
 
+function rejectedWord(token: string): string {
+  let word = "", count = 0;
+  for (const char of token) {
+    if (count++ === 32) { word += "…"; break; }
+    word += /[\p{Cc}\p{Cs}\u2028\u2029]/u.test(char)
+      ? "\\u" + char.charCodeAt(0).toString(16).padStart(4, "0")
+      : char === '"' || char === "\\" ? "\\" + char : char;
+  }
+  return '"' + word + '"';
+}
+
 /** Globals may surround route tokens; command-specific flags follow the leaf.
  * Retain format before reporting any refusal. Keep scanning after lexical errors
  * so option ordering cannot change error representation; never scan past --. */
-export function parseTokens(nodes: Readonly<Record<string, RegistryNode>>, argv: readonly string[], retainFormat: (format: FormatObservation) => void = () => {}): TokenResolution {
+export function parseTokens(nodes: Readonly<Record<string, RegistryNode>>, argv: readonly string[], retainFormat: (format: FormatObservation) => void = () => {}, formatOverride?: "json" | "text"): TokenResolution {
   if (!Array.isArray(argv) || argv.some(token => typeof token !== "string" || token.includes("\0"))) throw new TypeError("Expected argv string tokens.");
   const sharedFlags: Record<string, FlagEntry> = Object.create(null);
   const familyFlags = Object.values(nodes).find(candidate => candidate.model)?.model?.flags ?? {};
@@ -104,7 +117,9 @@ export function parseTokens(nodes: Readonly<Record<string, RegistryNode>>, argv:
         const child = isName(token) ? nodes[path] : undefined;
         if (!child) {
           const children = Object.values(nodes).filter(candidate => candidate.path && candidate.path.split(" ").slice(0, -1).join(" ") === node.path).map(candidate => candidate.path).sort();
-          throw new TypeError(`Unknown command path. Use ${[nodes[""]!.summary, node.path, "--help"].filter(Boolean).join(" ")}. Commands: ${children.join(", ")}.`);
+          const unknown = `Unknown command path ${rejectedWord(token)}. Use ${[nodes[""]!.summary, node.path, "--help"].filter(Boolean).join(" ")}.`;
+          const full = `${unknown} Commands: ${children.join(", ")}.`;
+          throw new TypeError(new TextEncoder().encode(JSON.stringify(full)).length <= protocolLimits.diagnosticSummary ? full : unknown);
         }
         node = child;
       }
@@ -126,7 +141,12 @@ export function parseTokens(nodes: Readonly<Record<string, RegistryNode>>, argv:
   }
   const help = bool("help"); const version = bool("version");
   if (help && (version || namedOffline) || version && namedOffline && namedOffline !== "version") throw new TypeError("Conflicting offline routes.");
-  if (help || version || namedOffline || !node.path && argv.length === 0) return { kind: "offline", route: help ? "help" : namedOffline ?? (version ? "version" : "help"), path: node.path, json, explicitJson };
+  if (help || version || namedOffline || !node.path && argv.length === 0) {
+    const route = help ? "help" : namedOffline ?? (version ? "version" : "help");
+    if (rawFlags["out"]) throw new InputValidationError("out", ["out"],
+      `--out is not accepted with ${route === "exit-codes" ? route : "--" + route}: it prints offline text, not a result to save.`);
+    return { kind: "offline", route, path: node.path, json, explicitJson };
+  }
   if (!node.model) throw new TypeError("A group requires a command or --help.");
   const callerFlags: Record<string, string | number | boolean | readonly (string | number | boolean)[]> = Object.create(null);
   const extra: { file?: string; out?: string; level?: string; passthrough?: readonly string[] } = {};
@@ -156,5 +176,7 @@ export function parseTokens(nodes: Readonly<Record<string, RegistryNode>>, argv:
   }
   if (offset < positionals.length) throw new TypeError("Unexpected positional argument.");
   if (passthrough !== undefined) extra.passthrough = passthrough;
-  return { kind: "leaf", node, input: checkCaller(model, { args, flags: callerFlags, ...extra }, false), json, explicitJson };
+  const jsonExport = (formatOverride === undefined ? json : formatOverride === "json") &&
+    (node.kind === "validation" || model.spec.effects === "read");
+  return { kind: "leaf", node, input: checkCaller(model, { args, flags: callerFlags, ...extra }, false, jsonExport), json, explicitJson };
 }

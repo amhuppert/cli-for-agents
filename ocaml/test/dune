@@ -9,7 +9,7 @@
 
 (executable
  (name peer)
- (modules peer)
+ (modules peer input_peer help_peer)
  (libraries cli_for_agents))
 (test
  (name signals)

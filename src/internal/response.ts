@@ -3,8 +3,8 @@ import type { EvaluatedGuidance, HandlerGuidance, FinalGuidance, GuidanceConflic
 import { hint, instruction } from "../guidance/index.js";
 import type { AnyBinaryArtifactRequest } from "../disclosure.js";
 import type { Invocation } from "../commands.js";
-import type { AnyEnvelope, CompactRecovery, Issue, SecondaryFailure, ResponseError } from "../results.js";
-import { decodeWireEnvelope, kernelError, protocolLimits } from "../results.js";
+import type { AnyEnvelope, CompactRecovery, Issue, SecondaryFailure, CliError, KernelCode } from "../results.js";
+import { decodeWireEnvelope, kernelError, kernelErrors, protocolLimits } from "../results.js";
 import type { JsonValue } from "../values.js";
 import type { Brand } from "./brand.js";
 import { assertFields, assertInvocation, assertRecord, assertSerializedLimit, assertText, frozenJson } from "./validation.js";
@@ -58,12 +58,17 @@ export async function arbitrate(input: ArbitrationInput): Promise<ArbitratedGuid
     if (input.evaluated.commandPath !== input.commandPath) invalid("Wrong guidance command.");
     else {
       candidates.push(...input.evaluated.candidates);
-      issues.push(...input.evaluated.issues.map(issue => ({ ...issue, path: ["guidance", ...issue.path ?? []] })));
+      // Rule attribution stays in the evaluation batch. The response names
+      // the failed sink, just as it does for a conflict notification.
+      for (const issue of input.evaluated.issues) issues.push({ ...issue, path: ["guidance", "firingSink"] });
     }
   }
   candidates.sort(byRule);
   for (const candidate of candidates) {
-    if (candidate.tier === "instruction") instructions.push({ instruction: candidate.value, provenance: { kind: "rule", ...candidate.provenance } });
+    if (candidate.tier === "instruction") {
+      const { ruleId, commandPath } = candidate.provenance;
+      instructions.push({ instruction: candidate.value, provenance: { kind: "rule", ruleId, commandPath } });
+    }
   }
   // Equality is required action text, not owner ID. Preserve all competing owners
   // when texts differ; repeated identical source entries do not duplicate events.
@@ -167,10 +172,9 @@ export async function assembleResponse(execution: ExecutionResult, options: {
   const first = failures[0];
   const error = !result.ok ? result.error : first ? kernelError(first.code, { message: first.message,
     ...(conflict ? { details: { conflict } } : {}) }) : undefined;
-  type Unbranded<T> = T extends unknown ? Omit<T, keyof Brand<"Envelope">> : never;
-  let envelope: Unbranded<AnyEnvelope>;
+  let envelope: AnyEnvelope;
   if (error) {
-    const { continuation, ...primaryError } = error;
+    const { continuation } = error;
     const references: { doctor?: Invocation<"read">; continuation?: Invocation<"read"> } =
       error.exitClass === "connection" ? { doctor: options.doctor } : {};
     // Registration guarantees the mandatory doctor fits on its own. A later
@@ -188,55 +192,87 @@ export async function assembleResponse(execution: ExecutionResult, options: {
     }
     assertText(error.why);
     const detail = conflict ? { details: { ...(error.details !== undefined && !result.ok ? { domain: error.details } : {}), conflict } } : {};
-    const responseError: ResponseError = primaryError.exitClass === "connection"
-      ? { ...primaryError, ...detail, ...references, doctor: options.doctor, why: error.why, issues, secondary: result.ok ? failures.slice(1) : failures }
-      : { ...primaryError, ...detail, ...(references.continuation ? { continuation: references.continuation } : {}), why: error.why, issues, secondary: result.ok ? failures.slice(1) : failures };
-    envelope = frozenJson({ ok: false, ...operation, ...payload, ...wire, error: responseError });
+    const responseError = { ...errorFields(error), ...detail, ...references, issues,
+      secondary: result.ok ? failures.slice(1) : failures };
+    envelope = decodeWireEnvelope({ ok: false, ...operation, ...payload, ...wire, error: responseError });
   } else {
     if (operation.effect !== "read" && operation.effect !== "applied" || data === undefined) throw new TypeError("Invalid successful operation.");
-    envelope = frozenJson({ ok: true, ...operation, payload: { kind: "inline", data }, ...wire, issues });
+    envelope = decodeWireEnvelope({ ok: true, ...operation, payload: { kind: "inline", data }, ...wire, issues });
   }
-  return Object.freeze({ envelope: decodeWireEnvelope(envelope), guidance, primaryText, executable: options.executable,
+  return Object.freeze({ envelope, guidance, primaryText, executable: options.executable,
     presentation: execution.presentation,
     ...(result.binary ? { binary: result.binary } : {}) }) as AssembledResponse;
 }
 
-/** Unbounded pure projection. Only artifact delivery can turn this into RunResult. */
-export function renderResponse(response: AssembledResponse, format: "text" | "json", compactReferences = false): {
-  readonly stdout: string; readonly stderr: string; readonly exitCode: import("../results.js").ExitCode;
-} {
+/** Ordered fields are part of the serialized response and its artifact digest.
+ * Keep the authored order of domain issues and details. Empty issues are
+ * added with guidance after the references. */
+function errorFields(error: CliError) {
+  const { message, why, code, exitClass, continuation: _, ...fields } = error;
+  if (!fields.issues?.length) delete fields.issues;
+  if (!Object.hasOwn(kernelErrors, code)) return { message, ...fields, why, code, exitClass };
+  return why === kernelErrors[code as KernelCode].description
+    ? { message, ...fields, code, exitClass, why }
+    : { message, why, ...fields, code, exitClass };
+}
+
+export function responseSections(response: AssembledResponse, compactReferences = false, showIssues = true) {
   const { envelope, executable } = response;
-  const exitCode = envelope.ok ? 0 : ({ failed: 1, usage: 2, connection: 3, version: 4 } as const)[envelope.error.exitClass];
-  if (format === "json") return { stdout: `${JSON.stringify(envelope)}\n`, stderr: "", exitCode };
-  const lines: string[] = [];
+  const lead: string[] = [];
+  const body = response.primaryText ? response.primaryText.split("\n") : [];
+  const trail: string[] = [];
   const finalOutcome = !envelope.ok || response.presentation === "outcome";
   const verdict = outcomeLine(envelope);
-  if (!finalOutcome && envelope.outcome) lines.push(verdict);
+  if (!finalOutcome && envelope.outcome) lead.push(verdict);
   if (!envelope.ok) {
     const error = envelope.error;
     // A rationale identical to the message adds no information; JSON retains it.
-    lines.push(`error: ${error.code}: ${lineText(error.message)}`, ...(error.why === error.message ? [] : [`why: ${lineText(error.why)}`]));
+    lead.push(`error: ${error.code}: ${lineText(error.message)}`, ...(error.why === error.message ? [] : [`why: ${lineText(error.why)}`]));
     // Shell-quoted references already preserve token boundaries. Prose escaping
     // after quoting would change allowed Unicode characters inside the tokens.
     for (const [label, reference] of [["doctor", error.doctor], ["continuation", error.continuation]] as const) {
-      if (reference) lines.push(compactReferences
+      if (reference) lead.push(compactReferences
         ? `${label} argv: ${JSON.stringify(referenceTokens(reference, reference.passthrough !== undefined))}`
         : `${label}: ${renderReference(reference, executable)}`);
     }
   }
-  if (response.primaryText) lines.push(response.primaryText);
   const issues = envelope.ok ? envelope.issues : envelope.error.issues ?? [];
-  for (const issue of issues) lines.push(`issue: ${issue.code}: ${lineText(issue.message)}${issue.path ? ` (${compactText(issue.path)})` : ""}`);
+  if (showIssues) for (const issue of issues) (envelope.ok ? trail : body).push(`issue: ${issue.code}: ${lineText(issue.message)}${issue.path ? ` (${compactText(issue.path)})` : ""}`);
   if (!envelope.ok) {
-    if (envelope.error.details !== undefined) lines.push(`details: ${compactText(envelope.error.details)}`);
-    for (const secondary of envelope.error.secondary) lines.push(`secondary: ${secondary.code}: ${lineText(secondary.message)}`);
+    if (envelope.error.details !== undefined) body.push(`details: ${compactText(envelope.error.details)}`);
+    for (const secondary of envelope.error.secondary) trail.push(`secondary: ${secondary.code}: ${lineText(secondary.message)}`);
   }
-  for (const reminder of envelope.reminders) lines.push(`reminder: ${lineText(reminder)}`);
-  if (envelope.hint) lines.push(`hint: ${envelope.hint}`);
-  if (finalOutcome) lines.push(verdict);
-  if (envelope.instruction) lines.push(`instruction: ${lineText(envelope.instruction)}`);
-  const text = lines.length ? `${lines.join("\n")}\n` : "";
-  return envelope.ok ? { stdout: text, stderr: "", exitCode } : { stdout: "", stderr: text, exitCode };
+  for (const reminder of envelope.reminders) trail.push(`reminder: ${lineText(reminder)}`);
+  if (envelope.hint) trail.push(`hint: ${envelope.hint}`);
+  if (finalOutcome) trail.push(verdict);
+  if (envelope.instruction) trail.push(`instruction: ${lineText(envelope.instruction)}`);
+  return { lead, body, trail };
+}
+
+export function projectOutput(envelope: AnyEnvelope, text: string, format: "text" | "json") {
+  const exitCode = envelope.ok ? 0 : ({ failed: 1, usage: 2, connection: 3, version: 4 } as const)[envelope.error.exitClass];
+  return envelope.ok || format === "json" ? { stdout: text, stderr: "", exitCode } : { stdout: "", stderr: text, exitCode };
+}
+
+export function lineBytes(lines: readonly string[]): number {
+  return lines.reduce((total, line) => total + Buffer.byteLength(line) + 1, 0);
+}
+
+/** Measure before joining. Text delivery can reuse the body for an excerpt
+ * without building an unbounded string unless it also needs to save it. */
+export function attemptResponse(response: AssembledResponse, format: "text" | "json") {
+  if (format === "json") {
+    const json = JSON.stringify(response.envelope) + "\n";
+    return { body: [], bodyBytes: 0, length: Buffer.byteLength(json), print: () => json };
+  }
+  const { lead, body, trail } = responseSections(response);
+  const bodyBytes = lineBytes(body);
+  const length = lineBytes(lead) + bodyBytes + lineBytes(trail);
+  return { body, bodyBytes, length, print: () => length ? lead.concat(body, trail).join("\n") + "\n" : "" };
+}
+
+export function renderResponse(response: AssembledResponse, format: "text" | "json") {
+  return projectOutput(response.envelope, attemptResponse(response, format).print(), format);
 }
 
 /** All classifications are readable without the shell's exit status. Domain state
@@ -271,15 +307,3 @@ function neutralizeReservedLabels(value: string): string {
 /** Escape prose/JSON display fields only; never rewrite a shell invocation. */
 function lineText(value: string): string { return value.replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029"); }
 function compactText(value: unknown): string { return lineText(JSON.stringify(value)); }
-
-/** Deterministic fallback over already validated JSON DTOs. */
-export function renderStructural(data: unknown): string {
-  const sorted = (value: JsonValue): JsonValue => {
-    if (Array.isArray(value)) return value.map(sorted);
-    if (value !== null && typeof value === "object") {
-      return Object.fromEntries(Object.entries(value).sort(([a], [b]) => compare(a, b)).map(([key, child]) => [key, sorted(child)]));
-    }
-    return value;
-  };
-  return lineText(JSON.stringify(sorted(frozenJson(data) as JsonValue), null, 2));
-}

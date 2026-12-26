@@ -34,6 +34,9 @@ query
 
 Global flags: reference-fixture --help
 
+Flags:
+--out <path> — With --json, save the JSON data to this file instead of printing it. Text output is not saved. Relative paths resolve inside the artifact directory, which is created when needed; absolute paths must stay inside it. The parent directory must exist. An existing file there is replaced. [framework; output destination]
+
 Examples:
 reference-fixture doctor — Inspect status
 
@@ -71,7 +74,7 @@ Global flags: reference-fixture --help
 
 Flags:
 --full — Select full detail. [selector; boolean]
---out <path> — Write artifact to this output destination. Relative paths resolve inside the artifact directory, which is created when needed; absolute paths must stay inside it. The destination's parent directory must exist. Existing files are reused only when their bytes are identical; they are never overwritten. [framework; output destination]
+--out <path> — With --json, save the JSON data to this file instead of printing it. Text is saved only with --full. Relative paths resolve inside the artifact directory, which is created when needed; absolute paths must stay inside it. The parent directory must exist. An existing file there is replaced. [framework; output destination]
 
 Levels:
 full: --full (artifact-eligible)
@@ -108,6 +111,7 @@ Global flags: reference-fixture --help
 
 Flags:
 --file <path> — Read structured payload from a file or stdin (-). [payload; file or stdin (-), max 4096 bytes; required]
+--out <path> — With --json, save the JSON data to this file instead of printing it. Text output is not saved. Relative paths resolve inside the artifact directory, which is created when needed; absolute paths must stay inside it. The parent directory must exist. An existing file there is replaced. [framework; output destination]
 
 Payload:
 Structured file or stdin (-), maximum 4096 bytes.
@@ -140,6 +144,7 @@ Global flags: reference-fixture --help
 
 Flags:
 --file <path> — Read structured payload from a file or stdin (-). [payload; file or stdin (-), max 4096 bytes; required]
+--out <path> — Only the check "records validate" accepts --out, with --json: it saves the check's JSON data to this file. Relative paths resolve inside the artifact directory, which is created when needed; absolute paths must stay inside it. The parent directory must exist. An existing file there is replaced. [framework; output destination]
 
 Payload:
 Structured file or stdin (-), maximum 4096 bytes.

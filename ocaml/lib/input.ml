@@ -76,11 +76,7 @@ let matching ~description ~pattern accepts =
   { kind = Pattern (pattern, description, accepts); convert = Fun.id }
 
 let pattern ~description source =
-  let re =
-    try Str.regexp source with Failure _ -> raise (Contract_error "Invalid pattern.")
-  in
-  matching ~description ~pattern:source (fun s ->
-      Str.string_match re s 0 && Str.match_end () = String.length s)
+  matching ~description ~pattern:source (Pattern.compile source)
 
 let url = { kind = Url; convert = Fun.id }
 
@@ -171,7 +167,7 @@ let absolute_url s =
   let re = Str.regexp "[A-Za-z][A-Za-z0-9+.-]*:" in
   if
     (not (Str.string_match re s 0))
-    || String.exists (fun c -> Char.code c <= 32 || c = '\127') s
+    || fold_utf8 (fun any n -> any || space n || control n) false s
   then false
   else
     let i = Str.match_end () in

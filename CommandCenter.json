@@ -29,12 +29,32 @@
         "timeoutMs": 900000,
         "description": "Compile the library and run exact Node test files with one worker and 1024 MiB heaps.",
         "pathArgs": "paths"
+      },
+      "ocaml": {
+        "command": {
+          "full": "scripts/validate/ocaml.sh"
+        },
+        "cost": 2,
+        "timeoutMs": 180000,
+        "description": "Build the OCaml library and run its contracts and process tests.",
+        "pathArgs": "forbid"
+      },
+      "parity": {
+        "command": {
+          "full": "scripts/validate/parity.sh"
+        },
+        "cost": 2,
+        "timeoutMs": 180000,
+        "description": "Check paired changes and compare both CLIs, their reference, streams, artifacts and spill notifications.",
+        "pathArgs": "forbid"
       }
     },
     "preMerge": [
       "typecheck",
       "build",
-      "test"
+      "test",
+      "ocaml",
+      "parity"
     ]
   }
 }

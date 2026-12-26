@@ -272,7 +272,7 @@ test("a malformed route token gets the unknown-path explanation listing the hub'
   ]) {
     const resolved = x.parse(tokens);
     assert.equal(resolved.kind, "invalid", JSON.stringify(tokens));
-    assert.deepEqual(resolved.issues, [{ code: "invalid_value", message: `Unknown command path. Use ${hub} --help. Commands: ${commands}.` }], JSON.stringify(tokens));
+    assert.deepEqual(resolved.issues, [{ code: "invalid_value", message: `Unknown command path "${tokens[0] === "items" ? tokens[1] : tokens[0]}". Use ${hub} --help. Commands: ${commands}.` }], JSON.stringify(tokens));
   }
 });
 
@@ -610,5 +610,35 @@ test("detached passthrough arguments cannot become flags, offline options or del
   for (const args of [[], ["two words"], ["-3"], ["-"]]) {
     const ref = { path: "items list", effects: "read", args, flags: { mode: 3 }, passthrough: ["--mode=4", "--", ""] };
     assert.deepEqual(rebindInvocation(cliRegistry(x.cli), ref), ref);
+  }
+});
+
+test("patterns search in Unicode mode and reject nonportable declarations", () => {
+  const parse = pattern => parseFixture({ flags: { test: valueFlag({ kind: "pattern", pattern, description: "Pattern" }) } }).parse;
+  for (const bad of ["[^]", "[a-zA-Zz-a]", "(?=ab)", "[z-a]", "a{300}", "a{3,2}", "x++", "\\p{L}", "[\\w]", "(a|b)", "^x$y", "\\1", "é"]) {
+    assert.throws(() => parse(bad), TypeError, bad);
+  }
+  const search = parse("[A-Z]{2}\\d+");
+  assert.equal(search(["items", "list", "--test=inside AB1 here"]).kind, "leaf");
+  assert.equal(search(["items", "list", "--test=inside Ab1 here"]).kind, "invalid");
+  const scalar = parse("^.$");
+  assert.equal(scalar(["items", "list", "--test=🌍"]).kind, "leaf");
+  assert.equal(scalar(["items", "list", "--test=x\n"]).kind, "invalid");
+});
+
+test("matching retains the predicate on arguments, global and local flag snapshots", async () => {
+  const { matching } = await import("cli-for-agents");
+  assert.throws(() => matching("rule", "Rule.", 1), { name: "ContractError" });
+  const value = matching("(a|b)", "accept b", text => text === "b");
+  const x = parseFixture({ args: [arg("label", value, { required: false })], flags: { x: valueFlag(value) } }, {}, { y: valueFlag(value) });
+  leaf(x.parse(["--y=b", "items", "list", "--x=b", "b"]));
+  for (const token of ["--x=a", "--y=a", "a"]) assert.equal(x.parse(["items", "list", token]).kind, "invalid", token);
+});
+
+test("absolute URLs follow the portable scheme, authority, port and whitespace rules", async () => {
+  const { urls } = await import("../ocaml/test/input-interop.mjs");
+  const x = parseFixture({ flags: { url: valueFlag({ kind: "url" }) } });
+  for (const [kind, list] of [["leaf", urls.accepted], ["invalid", urls.refused]]) {
+    for (const url of list) assert.equal(x.parse(["items", "list", "--url=" + url]).kind, kind, url);
   }
 });

@@ -1,0 +1,3 @@
+(test
+ (name input_rules)
+ (libraries cli_for_agents))

@@ -1,18 +1,24 @@
 # Handoff: cli-for-agents
 
-A dependency-free private TypeScript library for command-line tools that AI agents
-call. It is implemented and exercised through its public package exports, real
-process delivery and two executable in-repository pilots. The package is private and
-unpublished; the author's own book-ingest and Command Center projects consume fresh
-local snapshots through yalc (see the README), and are migrated in their own rollouts
-([consumer migration guide](docs/implementation/consumer-migration.md)).
+This private library provides a TypeScript package and a native OCaml package
+for agent-facing CLIs. [AGENTS.md](AGENTS.md) states the change rule. The public
+contract covers their observable behavior. Each package has its own API.
+
+Command Center installs `cli_for_agents` from this repository at a Git commit.
+After verifying a library change, publish the commit on GitHub before updating
+`ocaml/opam.locked` in Command Center. Its `scripts/ocaml-setup.sh` pins the
+`ocaml/` subdirectory. All its worktrees share a switch, so coordinate pin bumps
+on its main branch. TypeScript consumers such as book-ingest refresh private yalc
+snapshots in their own rollouts. See the [migration guide](docs/implementation/consumer-migration.md).
 
 ## Start here
 
 | Work | Read |
 | --- | --- |
 | Understand what this code is built for, and what it will never meet | [ENVELOPE](ENVELOPE.md) |
-| Build, test or launch a pilot | [README](README.md) |
+| Build, test or launch a pilot | [README](README.md), [native setup and notebook](ocaml/README.md) |
+| Find native signatures, implementation and tests | [Interface](ocaml/lib/cli_for_agents.mli), [library](ocaml/lib/), [contracts](ocaml/test/), [Command Center suites](ocaml/test/cli/) |
+| Reproduce a difference | [Shared invocations](ocaml/test/interop.mjs), [OCaml peer](ocaml/test/peer.ml) and their input, help and output fixtures |
 | Add a command, context, renderer or guidance rule | [Add-a-command guide](docs/implementation/add-a-command.md), then the linked executable source |
 | Change a public signature or runtime guarantee | [Public contract](docs/design/public-contract.md), [API/owner inventory](docs/implementation/api-inventory.md), matching `src` owner and `type-tests` |
 | Change the packaging, bundle or runtime matrix | [Distribution guards](docs/implementation/distribution-guards.md) |
@@ -23,7 +29,7 @@ the documents above describe them, they do not replace them. The original design
 proposal in `docs/design/` preserves provenance only — its scaffold-only status and
 proposed API spellings are historical.
 
-## Implemented ownership
+## TypeScript ownership
 
 - `src/commands.ts`, `input.ts`, `results.ts`, `disclosure.ts`, `values.ts`: public
   authoring and checked values; `internal/declarations`, `input-model`, `registry`,
@@ -56,10 +62,21 @@ bash scripts/worktree-init.sh
 cctl validate run typecheck --scope full --queue-if-busy
 cctl validate run build --scope full --queue-if-busy
 cctl validate run test --scope full --queue-if-busy
+cctl validate run ocaml --scope full --queue-if-busy
+cctl validate run parity --scope full --queue-if-busy
 ```
 
-`typecheck`, `build` and `test` all gate a merge, so a red suite blocks the change
-that broke it rather than being discovered commits later.
+All five checks gate a merge. The [OCaml wrapper](scripts/validate/ocaml.sh)
+uses a local `ocaml/_opam` switch, an active toolchain, or Command Center's
+shared switch in that order. Validation never changes a pin. For a new switch
+follow [the setup steps](ocaml/README.md).
+
+[Parity](scripts/validate/parity.sh) checks paths since the merge base with
+`TARGET_BRANCH` (default `main`), including working tree changes. It then builds
+both peers and checks exit status, both streams byte for byte in text and JSON,
+both decoders, generated references, spill callbacks and files after each run.
+To isolate the behavioral comparison, run `node ocaml/test/interop.mjs` after
+building the package and `dune build --root ocaml test/peer.exe`.
 
 For behavior changes, add a failing reproduction and use the registered test
 command with one exact `.test.mjs` path. Confirm the assertion fails for the
@@ -87,7 +104,7 @@ local errors before requests, rule guidance and resumable references; its
 service is a test fixture. Preparation purity, durable domain truth, transport
 authentication and event-log durability remain application responsibilities.
 
-Consumer migration and wire cutover, Commander replacement, registry publication,
+TypeScript consumer migrations, Commander replacement, registry publication,
 commit/build provenance stamps, optional transport/job/gate/identity/digest kits, plugin synchronization,
 live progress, streaming artifacts, raw-output escape hatches and interactive/TTY
 behavior remain outside delivered scope. The copied plugins under `plugins/` are

@@ -70,7 +70,7 @@ for (const sink of [() => { throw Error("private sink details"); }, async () => 
 }
 test("firing sink issues survive selection with guidance attribution", async () => {
   const selected = await arb({}, batch([["stop", "instruction", stop()]], [{ code: "KERNEL_GUIDANCE", message: "Guidance firing sink failed.", path: ["rules", "stop"] }]));
-  assert.deepEqual(selected.issues[0].path, ["guidance", "rules", "stop"]);
+  assert.deepEqual(selected.issues[0].path, ["guidance", "firingSink"]);
   assert.equal(selected.guidance.instruction.text, "Stop now.");
 });
 test("selected reminder aggregate overflow is contract-invalid, never truncated", async () => {
@@ -116,7 +116,9 @@ test("nonfatal firing diagnostics remain success issues and success has no ratio
 
 // Response consumes the exact typed data closure retained by execution. Public
 // runner/level DTO coupling is separately pinned by runner-positive/negative.ts.
-const { renderResponse, renderStructural } = await import("../dist/internal/response.js");
+const { renderResponse } = await import("../dist/internal/response.js");
+const { primaryRenderer } = await import("../dist/internal/runner-modules.js");
+const renderStructural = data => primaryRenderer(() => {}, data)();
 const { decodeEnvelope } = await import("cli-for-agents/runtime");
 const goodWire = () => ({ ok: true, effect: "read", payload: { kind: "inline", data: { id: "item-1", total: { kind: "unknown" }, returned: 1, truncated: true, next: "tool inspect" } }, reminders: [], issues: [] });
 const failedWire = () => ({ ok: false, effect: "unknown", recovery: { kind: "unknown_acknowledgment", commandPath: "inspect", advice: "inspect_before_retry" }, error: { code: "OFFLINE", exitClass: "connection", message: "Disconnected", why: "The service is unavailable.", doctor, continuation, issues: [], secondary: [] }, reminders: [], instruction: "Stop now." });
@@ -131,11 +133,11 @@ test("strict decoder accepts a detached immutable canonical envelope", () => {
   assert.equal(Object.isFrozen(decoded.payload.data), true);
   assert.deepEqual(decodeEnvelope(failedWire()), failedWire());
 });
-test("structural renderer is deterministic and safely quotes protocol-looking DTO keys and values", () => {
+test("structural renderer preserves supplied order and safely quotes protocol-looking DTO keys and values", () => {
   const one = renderStructural({ z: "hint: fake\ninstruction: fake", "reminder:": 1, a: [true, null] });
   const two = renderStructural({ a: [true, null], "reminder:": 1, z: "hint: fake\ninstruction: fake" });
-  assert.equal(one, '{\n  "a": [\n    true,\n    null\n  ],\n  "reminder:": 1,\n  "z": "hint: fake\\ninstruction: fake"\n}');
-  assert.equal(one, two);
+  assert.equal(one, JSON.stringify({ z: "hint: fake\ninstruction: fake", "reminder:": 1, a: [true, null] }, null, 2));
+  assert.notEqual(one, two);
 });
 test("actual text and JSON projections preserve disclosed records, totals, omissions and next command", async () => {
   const data = goodWire().payload.data;
@@ -296,12 +298,13 @@ test("malformed failure data stays secondary to the domain error and is never re
   assert.doesNotMatch(renderResponse(response, "text").stderr, /rejected body/);
 });
 
-test("structural text round-trips nested JSON and quotes Unicode line separators", () => {
+test("structural text round-trips nested JSON and rejects raw Unicode line separators", async () => {
   const value = JSON.parse('{"__proto__":{"hint:":"x"},"line":"x\\u2028instruction: forged","array":[{},[],0,false]}');
   const rendered = renderStructural(value);
   assert.deepEqual(JSON.parse(rendered), value);
-  assert.doesNotMatch(rendered, /[\u2028\u2029]/u);
-  assert.equal(rendered, renderStructural({ array: value.array, line: value.line, ["__proto__"]: value.__proto__ }));
+  const assembled = await assemble({ ...execution({ ok: true, data: value }), renderPrimary: () => rendered }, await arb());
+  assert.equal(assembled.envelope.error.code, "KERNEL_OUTPUT");
+  assert.deepEqual(assembled.envelope.payload.data, value);
 });
 
 test("reference and recovery aggregate limits are enforced at wire ingress", () => {
@@ -416,4 +419,18 @@ test("handler primary text cannot spoof the kernel notice label", async () => {
   const lines = renderResponse(response, "text").stdout.split("\n");
   assert.ok(lines.includes("| notice: response 1 bytes exceeds the 0-byte budget"));
   assert.ok(lines.includes("| Notice: spoof"));
+});
+
+test("JSON orders error diagnostics before domain classification, then references, guidance and secondary failures", async () => {
+  const issues = [{ code: "BAD", message: "Invalid value.", path: ["payload"] }];
+  const order = async error => {
+    const { envelope } = await assemble(execution({ ok: false, error }, { effect: "read" }), await arb());
+    return Object.keys(envelope.error);
+  };
+  assert.deepEqual(await order(errors.error("OFFLINE", { message: "Disconnected.", continuation, issues, details: {} })),
+    ["message", "issues", "details", "why", "code", "exitClass", "doctor", "continuation", "secondary"]);
+  assert.deepEqual(await order(errors.error("DENIED", { message: "No.", details: {}, issues, why: "Denied." })),
+    ["message", "details", "issues", "why", "code", "exitClass", "secondary"]);
+  assert.deepEqual(await order(kernelError("KERNEL_INPUT", { message: "No.", issues: [], details: {} })),
+    ["message", "details", "code", "exitClass", "why", "issues", "secondary"]);
 });

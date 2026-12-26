@@ -1,20 +1,20 @@
 # cli-for-agents
 
-The [native OCaml port](ocaml/README.md) is a standalone Dune package under
-`ocaml/`. It includes a [runnable notebook](ocaml/example/notebook.ml) and
-shares the agent-facing output protocol described below.
+Build command-line tools for AI agents with TypeScript or
+[native OCaml](ocaml/README.md). The two packages share a protocol and
+[executable parity checks](ocaml/test/interop.mjs). The OCaml package includes
+a [runnable notebook](ocaml/example/notebook.ml).
 
-A working, private TypeScript library for command-line tools that AI agents call.
 One command declaration supplies typed inputs, parsing, help and invocation
 references. The runtime owns lazy execution, guidance arbitration, bounded output,
-artifacts and process draining. The kernel has **no runtime package dependencies**.
+artifacts and process draining. The TypeScript package has **no runtime package dependencies**.
 
 Start with [adding a command](docs/implementation/add-a-command.md). Read the
 [public contract](docs/design/public-contract.md) for API guarantees and
 [ENVELOPE](ENVELOPE.md) for the conditions this code is built for — and the ones it
 will never meet. [HANDOFF](HANDOFF.md) orients the next implementer.
 
-## Package surfaces
+## TypeScript package surfaces
 
 | Import | Purpose |
 | --- | --- |
@@ -23,13 +23,13 @@ will never meet. [HANDOFF](HANDOFF.md) orients the next implementer.
 | `cli-for-agents/guidance` | Hints/instructions, rule definitions and candidate evaluation |
 | `cli-for-agents/testing` | Injectable test host, production-runtime observations and seven inherited contract cases |
 
-The [complete inventory](docs/implementation/api-inventory.md) maps all 39
+The [complete inventory](docs/implementation/api-inventory.md) maps all 41
 functions and two constants to owners. Internal paths are private. The package
 emits ESM and declarations; consumer applications can bundle into one executable.
 
 ## Develop and verify
 
-Use Node 20+, npm and the lockfile. TypeScript 5.9.3, esbuild 0.25.12,
+Set up [OCaml and its dependencies](ocaml/README.md#build-and-run). Use Node 20+, npm and the lockfile for TypeScript. TypeScript 5.9.3, esbuild 0.25.12,
 `@types/node`, Zod 4.6.5 and `@standard-schema/spec` 1.0.0 (schema compatibility
 fixtures) and yalc 1.0.0-pre.53 (local-publication tests) are **development-only**
 dependencies; the emitted package imports none of them.
@@ -39,6 +39,8 @@ bash scripts/worktree-init.sh
 cctl validate run typecheck --scope full --queue-if-busy
 cctl validate run build --scope full --queue-if-busy
 cctl validate run test --scope full --queue-if-busy
+cctl validate run ocaml --scope full --queue-if-busy
+cctl validate run parity --scope full --queue-if-busy
 ```
 
 Build emits `dist`. Typecheck runs ten isolated positive compiler programs before
@@ -55,6 +57,8 @@ The wrappers can also run directly:
 bash scripts/validate/typecheck.sh
 bash scripts/validate/build.sh
 bash scripts/validate/test.sh
+bash scripts/validate/ocaml.sh
+bash scripts/validate/parity.sh
 bash scripts/validate/test.sh --test-name-pattern='outcomes survive' tests/outcomes.test.mjs
 ```
 
@@ -71,7 +75,8 @@ guards. CC manages git lifecycle actions.
 
 ## Use it from another local project
 
-The package is private and unpublished; consume a fresh local snapshot with
+Command Center pins the OCaml package by Git commit. See [HANDOFF](HANDOFF.md)
+for the update process. For TypeScript, consume a fresh private snapshot with
 [yalc](https://github.com/wclr/yalc) (tested with 1.0.0-pre.53). Packing runs the
 `prepack` hook, which deletes `dist` and rebuilds it from source; a failed build
 fails the pack, so a stale or partial `dist` never ships. yalc runs that hook only

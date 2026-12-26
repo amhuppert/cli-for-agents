@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtemp, writeFile, readFile, symlink, readdir, rm, realpath, mkdir } from "node:fs/promises";
+import { mkdtemp, writeFile, readFile, symlink, readdir, rm, realpath, mkdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn, execFileSync } from "node:child_process";
@@ -47,7 +47,10 @@ test("Node canonical paths resolve symlink ancestors, dangling links and file ki
   assert.equal(await host.files.kind(join(dir, "absent")), "missing");
   await assert.rejects(host.files.kind(join(dir, "real/file/child")), { code: "ENOTDIR" });
   await symlink("loop", join(dir, "loop"));
-  await assert.rejects(host.files.canonicalPath(join(dir, "loop/file")), /symlink|ELOOP/i);
+  await assert.rejects(host.files.canonicalPath(join(dir, "loop/file")), { code: "ELOOP" });
+  await assert.rejects(host.files.canonicalPath(""), { code: "ENOENT" });
+  assert.equal(await host.files.canonicalPath(`${dir}/absent/${"a".repeat(5000)}/../../real/file`), join(dir, "real/file"));
+  assert.equal(await host.files.canonicalPath(`${dir}/alias/../real/new/..`), join(dir, "real"));
 });
 
 test("Node atomic writes publish complete bytes, reuse identical content and refuse collisions", async (t) => {
@@ -269,6 +272,11 @@ for (const flavor of ["Node", "test"]) {
     await host.files.writeAtomic(output, encode("abc"), "reuse-identical-or-refuse");
     await assert.rejects(host.files.writeAtomic(output, encode("abcd"), "reuse-identical-or-refuse"), /collision/i);
     assert.deepEqual(await host.files.read(output, bytes(3), signal()), encode("abc"));
+    await host.files.writeAtomic(output, encode("xyz"), "replace");
+    assert.deepEqual(await host.files.read(output, bytes(3), signal()), encode("xyz"));
+    await assert.rejects(host.files.writeAtomic(root, encode("x"), "replace"), { code: "EISDIR" });
+    await assert.rejects(host.files.writeAtomic(`${root}/absent/child`, encode("abc"), "replace"), { code: "ENOENT" });
+    await assert.rejects(host.files.writeAtomic(`${root}/new/`, encode("x"), "replace"), { code: "EISDIR" });
     assert.equal(await host.sha256(encode("abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     await assert.rejects(host.files.writeAtomic(`${root}/absent/child`, encode("abc"), "reuse-identical-or-refuse"), { code: "ENOENT" });
   });
@@ -352,6 +360,9 @@ test("Node bounded file reads refuse a named pipe instead of blocking during ope
     await pending;
   }
   assert.match(result, /regular file/i);
+  await assert.rejects(host.files.writeAtomic(path, encode("data"), "replace"), /collision/i);
+  assert.equal((await stat(path)).isFIFO(), true);
+  assert.deepEqual(await readdir(dir), ["pipe"]);
 });
 
 for (const flavor of ["Node", "test"]) {

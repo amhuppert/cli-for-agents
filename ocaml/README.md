@@ -2,8 +2,8 @@
 
 Build local command-line tools that agents can call. The library handles typed
 inputs, progressive help, validation twins, guidance, bounded output and recovery
-after writes. It runs in a native Unix process. Node is only needed for the
-optional comparison with the TypeScript library.
+after writes. It runs in a native Unix process. The cross-language
+parity check also needs Node.
 
 The [public interface](lib/cli_for_agents.mli) describes the API. The
 [notebook](example/notebook.ml) is a complete example with a local store.
@@ -128,22 +128,20 @@ with 64 lowercase hex digits and a hyphen are reserved for automatic artifacts,
 which reuse only identical files. Binary exports always save their bytes.
 The caller owns cleanup.
 
-Use `Ecma.encode` with `Ecma.bytes`, `Ecma.data` or `Ecma.structural` for
-JavaScript number spelling, string escapes and ordered reply data. The last
-form prints indented JSON in text mode. `Ecma.refuse` preserves the paired
+For JavaScript number spelling, string escapes and ordered reply data, pass
+`Ecma.encode`'s result to `Ecma.bytes` or `Ecma.data`. For indented JSON in text
+mode, pass the JSON value directly to `Ecma.structural`. `Ecma.refuse` preserves the paired
 details-first error layout. `Input.matching` pairs a predicate with the
 pattern printed in help.
 See the [protocol contract](../docs/design/public-contract.md) for the exit
 taxonomy, guidance order and artifact fields.
 
-The OCaml port uses synchronous functions and `Lazy.t`. Standard Schema,
-JavaScript import checks, Node compile caching and npm packaging are specific
-to the TypeScript package. OCaml patterns use `Str` syntax and match the
-entire token. URLs are checked as absolute URLs without browser normalization.
-JSON uses `Yojson.Basic.t` and duplicate object keys are rejected. A file-only payload is hashed byte
-for byte. For wrapped or merged text the hash covers compact OCaml JSON.
-Number spellings and object key order can differ between serializers. Use
-the same payload file alone when two clients must agree on its exact hash.
+Both libraries follow the [shared input rules](../docs/design/public-contract.md#shared-input-rules).
+`Input.pattern` searches anywhere using a portable subset of ECMAScript syntax.
+Use anchors to require a whole token. URL validation preserves the original
+spelling. JSON payloads reject duplicate object keys. The hash covers the
+original file bytes for a file alone and the UTF-8 bytes of
+`JSON.stringify(payload)` for wrapped or merged text.
 
 ## Verification
 
@@ -153,8 +151,9 @@ uses, and exercises the native process. To use the seven reusable checks, run ea
 uses your registry. Replace the other fixture callbacks to exercise your own
 application paths.
 
-For a differential check, build the TypeScript package from the repository
-root with `npm ci` and `npm run build`, then run `dune build @all` and
-`node test/interop.mjs` from this directory. This compares shared invocations
-in both formats, including the hash and replay hint on a generated check,
-and feeds each version's JSON to the other decoder.
+From the repository root, install the TypeScript dependencies with `npm ci`
+and run `scripts/validate/ocaml.sh` and `scripts/validate/parity.sh` before
+merging. The first runs the native suites. The second builds both peers,
+compares streams and artifact bytes in both formats, and feeds each version's
+JSON to the other decoder. See [HANDOFF](../HANDOFF.md) for switch selection
+and the change check.

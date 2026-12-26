@@ -80,12 +80,14 @@ export function checkedWrite(value: Readonly<Record<string, unknown>>, operation
 export function checkedPreparation(value: unknown, errors: ErrorCatalog<ErrorDefinitions>): import("../results.js").Preparation<unknown> {
   const prepared = executableRecord(value);
   if (prepared["ok"] === true) {
-    assertFields(prepared, ["ok", "value"], ["preview", "hint", "instruction", "outcome"]);
+    assertFields(prepared, ["ok", "value"], ["preview", "text", "hint", "instruction", "outcome"]);
     const { ok: _ok, value: opaque, ...visible } = prepared;
     const checked = frozenJson(visible);
+    const text = checked["text"];
+    if (text !== undefined && typeof text !== "string") throw new TypeError("Expected preparation text.");
     const outcome = checked["outcome"];
     if (outcome !== undefined) checkOutcome(outcome);
-    return { ok: true, value: opaque, ...(Object.hasOwn(checked, "preview") ? { preview: checked["preview"] as JsonValue } : {}),
+    return { ok: true, value: opaque, ...(text !== undefined ? { text } : {}), ...(Object.hasOwn(checked, "preview") ? { preview: checked["preview"] as JsonValue } : {}),
       ...(outcome !== undefined ? { outcome } : {}), ...checkedGuidance(checked) };
   }
   if (prepared["ok"] === false) {

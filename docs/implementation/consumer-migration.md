@@ -1,15 +1,30 @@
-# Consumer migration guide: after cli-for-agents#3 and #4
+# TypeScript consumer migration guide
 
-This guide is for projects that consume cli-for-agents through a private yalc
-snapshot. It covers the snapshot that follows `7fd35c1` (the book-ingest
-retrospective, ticket cli-for-agents#3) and, in [its own section](#after-cli-for-agents4),
-the workflow-audit retrospective (ticket cli-for-agents#4). Each section states what breaks, what
-you must change, and what the change lets you delete. Source signatures in `src/`
-are canonical; the [public contract](../design/public-contract.md) describes them.
+TypeScript consumers such as book-ingest update their private yalc snapshots in
+their own rollouts. Command Center now uses an OCaml Git pin. See
+[HANDOFF](../../HANDOFF.md) for that process. The earlier migration notes for
+cli-for-agents#3 and [#4](#after-cli-for-agents4) follow the current changes.
 
-**Status: consumer rollouts are separate work.** Nothing in this repository
-updates an external consumer. Each consumer migrates in its own change, refreshes
-its snapshot, and runs its own registered gates.
+## Updating from the snapshot before OCaml parity
+
+- Review explicit output destinations. `--out` replaces an existing regular file
+  inside the artifact directory. Reserve basenames starting with 64 lowercase
+  hexadecimal digits and a hyphen for automatic output. All reads and generated
+  checks accept `--json --out <path>`, even at bounded levels. The result data
+  goes to the file when available. A bounded write still prints its receipt.
+- Check declared patterns and URL examples against the
+  [shared input rules](../design/public-contract.md#shared-input-rules).
+  Use `matching(pattern, description, accepts)` when the portable pattern
+  subset cannot express an application rule. Supply an equivalent predicate
+  in an OCaml CLI. Fix duplicate JSON keys and unpaired surrogate escapes
+  before submitting payloads.
+- Update snapshots of help, command references, diagnostics and spill notices.
+  A text spill keeps a query's head or an outcome's tail. Failure bodies count
+  blank lines and have a separate limit for secondary errors. To track
+  unexpected overflows, pass `onSpill` to `main` or `runCli`.
+- If you supply your own filesystem host, implement the
+  [publication contract](../../src/runtime/index.ts) for automatic and explicit
+  destinations. Run the consumer's command and artifact tests after refreshing.
 
 ## Refresh the snapshot
 
@@ -37,13 +52,14 @@ the tested version.
 
 A successful response read as text is now saved as text. An automatic spill holds the
 complete text output that did not fit (`format: "text"`, `text/plain`,
-`contains: "response"`, `<sha>-response.txt`), and the notice says `saved as text`.
+`contains: "response"`, `<sha>-response.txt`).
 An explicit `--out` in text mode holds the command's text rendering only
-(`contains: "data"`). `--json` is unchanged, and a failed response is still saved as
-the complete JSON envelope in both formats.
+(`contains: "data"`). Automatic failure spills preserve the complete JSON
+envelope in both formats. An explicit JSON export saves the payload data
+when present, even on a failure.
 
 A command whose own result can be large may declare `output: "artifact-eligible"` on
-its spec to accept `--out` without a level.
+its spec to accept text-mode `--out` without a level.
 
 Change these in the consumer:
 
@@ -138,9 +154,10 @@ manifest reason is `stdout_budget_exceeded`:
 payload: { kind: "artifact", summary, artifact, spill?: { format: "text" | "json"; inlineBytes: Bytes; maxBytes: Bytes } }
 ```
 
-A successful spill no longer carries the issue
-`KERNEL_OUTPUT: Optional response detail omitted inline; inspect artifact.`; text
-prints one kernel line instead:
+On successful spills, use the manifest and `spill` metadata. An ordinary
+text query or outcome includes a partial-output notice and, when space
+permits, an excerpt. A selected artifact-eligible level prints the size
+and budget before the receipt.
 
 ```text
 notice: inline text output of 40213 bytes exceeds the 32768-byte budget; full response saved as text in the artifact.

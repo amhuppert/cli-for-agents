@@ -26,7 +26,9 @@ export interface Host {
     readonly canonicalPath: (path: string) => Promise<string>;
     /** Follows canonical path checks; reference tooling distinguishes missing files. */
     readonly kind: (path: string) => Promise<"file" | "directory" | "missing">;
-    readonly writeAtomic: (path: string, data: Uint8Array, collision: "reuse-identical-or-refuse") => Promise<void>;
+    /** Publish a private file atomically in an existing parent. Automatic artifacts
+     * reuse identical bytes only. Explicit exports may replace regular files. */
+    readonly writeAtomic: (path: string, data: Uint8Array, collision: "reuse-identical-or-refuse" | "replace") => Promise<void>;
     /** Create a directory and missing ancestors; an existing directory succeeds. Refuse
      * an existing file or file ancestor, and never delete, replace or change entries.
      * Check cancellation before and after creation; created directories may remain. */
@@ -76,6 +78,8 @@ export type InputFileSource = {
 export type PostOperationContext<Contexts> = SelectedContext<Contexts> & {
   readonly command: Command;
   readonly outcome: OperationOutcome;
+  /** The handler already supplied a hint or instruction. */
+  readonly guided: boolean;
   readonly inputFiles: readonly InputFileSource[];
   readonly env: Environment;
   readonly host: Host;
@@ -124,7 +128,16 @@ export function createCli<Contexts, const D extends ErrorDefinitions, const G ex
   _options: CliOptions<Contexts, D, G>,
 ): Cli<Contexts> { return retainCli(_options); }
 
+/** An unplanned inline overflow, reported after delivery even when saving failed. */
+export type Spill = {
+  readonly commandPath: string;
+  readonly level?: string;
+  readonly format: "json" | "text";
+  readonly inlineBytes: Bytes;
+  readonly maxBytes: Bytes;
+};
 export type RunRequest = {
+  readonly onSpill?: (spill: Spill) => void | Promise<void>;
   readonly argv: readonly string[];
   readonly env: Environment;
   /** Omission resolves nodeHost lazily; injected hosts avoid Node acquisition. */
@@ -148,7 +161,11 @@ export type RunResult = Brand<"RunResult"> & {
 export function runCli<App>(_cli: Cli<App>, _request: RunRequest): Promise<RunResult> { return runProduction(_cli, _request); }
 
 /** Node adapter owns drain-before-exit and optional compile-cache initialization. */
-export async function main<App>(_cli: Cli<App>, _options?: { readonly compileCache?: boolean }): Promise<never> {
+export type MainOptions = Pick<RunRequest, "onSpill"> & {
+  readonly compileCache?: boolean;
+  readonly argv?: readonly string[];
+};
+export async function main<App>(_cli: Cli<App>, _options?: MainOptions): Promise<never> {
   const { runMain } = await import("../internal/process.js");
   return runMain(_cli, _options);
 }
@@ -192,7 +209,7 @@ export type HelpNode = {
   readonly effects?: "read" | "write";
   readonly presentation?: "query" | "outcome";
   readonly levels?: Readonly<Record<string, { readonly selectors: readonly string[]; readonly output: "bounded" | "artifact-eligible" }>>;
-  readonly payload?: import("../input.js").PayloadDeclaration & { readonly validatePath?: string };
+  readonly payload?: Omit<import("../input.js").PayloadDeclaration, "combinedWhy"> & { readonly validatePath?: string };
   readonly output?: "binary" | "artifact-eligible";
   readonly flows: readonly { readonly id: string; readonly steps: readonly { readonly path: string; readonly description: string }[] }[];
 };
@@ -216,7 +233,7 @@ export type ReferenceValidation =
 export type ReferenceHost = {
   readonly files: Host["files"] & {
     /** Reference-tool-only replacement of an existing document. Absent capability
-     * permits check mode only. The kernel artifact writer remains no-clobber. */
+     * permits check mode only. Reference updates retain the document mode. */
     readonly replace?: (path: string, data: Uint8Array, signal: AbortSignal) => Promise<void>;
   };
 };

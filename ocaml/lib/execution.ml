@@ -88,7 +88,7 @@ let materialize (s : Parse.selection) host env cancel secrets =
         Option.iter
           (fun n ->
             if List.exists (fun x -> String.length x > n) xs then
-              fail_input "Inline text exceeds its source byte limit.")
+              raise (Refused (diagnostic input)))
           d.file_max;
         ((d.source, d.name), xs))
       s.values
@@ -109,48 +109,58 @@ let materialize (s : Parse.selection) host env cancel secrets =
 let payload_data (p : Input.payload_info) get origins =
   let field key = match get Payload key with [] -> None | x :: _ -> Some x in
   let raw = field "file" in
-  let source =
-    match
-      List.find_opt (fun (o : origin) -> o.source = Payload && o.name = "file") origins
-    with
-    | None -> "Payload"
-    | Some o -> "Payload --file " ^ if o.path = "-" then "stdin" else compact (str o.path)
+  let origin =
+    List.find_opt (fun (o : origin) -> o.source = Payload && o.name = "file") origins
+  in
+  let fail message cause =
+    let bare = "Payload --file " ^ cause in
+    let why =
+      match origin with
+      | None -> bare
+      | Some { path = "-"; _ } -> "Payload --file stdin " ^ cause
+      | Some o ->
+          Path_reason.reason
+            (fun q -> "Payload --file " ^ q o.path ^ " " ^ cause)
+            ~bare
+            ~overflow:(bare ^ " Its path exceeds the diagnostic limit.")
+    in
+    if bounded why "" = "" then raise (Refused (diagnostic input));
+    fail_input ~why message
   in
   let parsed =
     Option.map
       (fun s ->
         try parse_json s
-        with Contract_error reason ->
-          fail_input
-            ~why:(bounded (source ^ " " ^ reason) reason)
-            "Input is not valid JSON.")
+        with Contract_error reason -> fail "Input is not valid JSON." reason)
       raw
   in
   let extra =
     Option.bind p.text_input (fun (k, key, _) ->
-        let value = match field k with Some _ as x -> x | None -> field (k ^ "-file") in
-        Option.map (fun x -> (key, str x)) value)
+        let flag = if field k = None then k ^ "-file" else k in
+        Option.map (fun x -> ("--" ^ flag, (key, str x))) (field flag))
   in
   match (parsed, raw, extra) with
   | Some v, Some s, None -> (v, s, false)
-  | None, None, Some pair ->
+  | None, None, Some (_, pair) ->
       let v = obj [ pair ] in
-      (v, compact v, false)
-  | Some (`Assoc xs), _, Some ((key, _) as pair) ->
+      (v, Ecma.envelope v, false)
+  | Some (`Assoc xs), _, Some (flag, ((key, _) as pair)) ->
       if List.mem_assoc key xs then
-        fail_input
-          ~why:
-            (bounded
-               (source ^ " already supplies " ^ key ^ ".")
-               "Supply the field only once.")
-          "Payload names its text field twice.";
-      let v = obj (xs @ [ pair ]) in
-      let bytes = compact v in
+        fail "Payload names its text field twice."
+          (Printf.sprintf "already holds field %s, which %s supplies; give it once."
+             (Path_reason.quote key) flag);
+      let v = payload_object (xs @ [ pair ]) in
+      let bytes = Ecma.envelope v in
       if String.length bytes > p.max_bytes then
-        fail_input "Combined payload exceeds its byte limit.";
+        fail "Payload exceeds its byte limit."
+          (Printf.sprintf "and %s together exceed the %d-byte limit." flag p.max_bytes);
       (v, bytes, true)
-  | Some _, _, Some _ ->
-      fail_input "Payload file must be an object to accept a text input."
+  | Some _, _, Some (flag, (key, _)) ->
+      fail "Payload file cannot take a text input."
+        (Printf.sprintf
+           "must hold a JSON object to be combined with %s: the text becomes its field \
+            %s."
+           flag (Path_reason.quote key))
   | _ -> fail_input "Missing payload."
 
 let thrown secrets exn =
@@ -252,14 +262,17 @@ let bind ~command_path ~validation ~selected ~operation action request args get 
         | Ok p -> (
             match commit with
             | None ->
+                let checked =
+                  Ecma.encode
+                    (obj
+                       ([ ("valid", `Bool true); ("payloadHash", str digest) ]
+                       @ opt "preview" Fun.id p.preview))
+                in
                 ok ?guidance:p.meta.authored
                   ~outcome:(Option.value ~default:(outcome "valid") p.meta.outcome)
-                  (data
-                     ?text:(Option.map Fun.const p.shown)
-                     Fun.id
-                     (obj
-                        ([ ("valid", `Bool true); ("payloadHash", str digest) ]
-                        @ opt "preview" Fun.id p.preview)))
+                  (match p.shown with
+                  | Some text -> ecma ~text checked
+                  | None -> structural checked)
             | Some run ->
                 Host.check_cancelled request.cancelled;
                 dispatch (Some digest) (fun () ->

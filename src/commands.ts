@@ -6,7 +6,7 @@ import { makeInvocation } from "./internal/invocations.js";
 import { contractCheck } from "./internal/validation.js";
 import type { AnyCommitReport, AnyResult, Effect, Preparation, Prepared, ErrorDefinitions, ErrorCatalog, FamilyCode, Result, CommitReport } from "./results.js";
 import type { Host, Environment, InputFileSource } from "./runtime/index.js";
-import type { JsonData, JsonValue, NonEmpty } from "./values.js";
+import type { Bytes, JsonData, JsonValue, NonEmpty } from "./values.js";
 
 export type SkillReference = { readonly path: string; readonly readWhen: string };
 export type HelpSection =
@@ -31,6 +31,10 @@ export type DisclosureLevel = {
   readonly output: "bounded" | "artifact-eligible";
 };
 export type CommandSpec = Metadata & InputSpec & { readonly requires: string;
+  /** Override the CLI budget for this command and its validation twin. */
+  readonly maxBytes?: Bytes;
+  /** Replace the four-line, 2048-byte failure body limit with a byte allowance. */
+  readonly failureDetail?: Bytes;
   /** `binary`: the handler may return exported bytes. `artifact-eligible`: the command's
    * own result can be large, so `--out` is accepted without a level. Both add `--out`. */
   readonly output?: "binary" | "artifact-eligible" } & (

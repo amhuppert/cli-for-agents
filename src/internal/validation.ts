@@ -84,16 +84,22 @@ export function assertJsonValue(value: unknown): asserts value is JsonValue {
   serializedJson(value);
 }
 
-/** Count the actual JSON representation, including quotes, escapes and UTF-8 expansion. */
-/** Fit path-bearing prose to a serialized limit: full paths, then middle-elided paths, then the fallback. */
-export function boundedSummary(render: (path: (value: string) => string) => string, fallback: string, limit: number): string {
+/** Fit quoted paths to a serialized limit. Omit an unprintable path even if it fits. */
+export function boundedSummary(render: (path: (value: string) => string) => string, fallback: string, limit: number, bare: string): string {
+  let valid = true;
+  const full = (value: string): string => {
+    if (/\p{Cs}/u.test(value)) valid = false;
+    return value;
+  };
   const shorten = (value: string): string => value.length <= 80 ? value : `${value.slice(0, 40)}…${value.slice(-39)}`;
-  for (const path of [(value: string) => value, shorten]) {
+  for (const path of [full, shorten]) {
     const summary = render(path);
+    if (!valid || /[\p{Cc}\p{Cs}]/u.test(summary)) return bare;
     if (new TextEncoder().encode(JSON.stringify(summary)).byteLength <= limit) return summary;
   }
   return fallback;
 }
+/** Count the actual JSON representation, including quotes, escapes and UTF-8 expansion. */
 export function assertSerializedLimit(value: unknown, limit: number): void {
   assertNonnegativeInteger(limit);
   if (new TextEncoder().encode(serializedJson(value)).byteLength > limit) {

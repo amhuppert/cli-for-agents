@@ -3,12 +3,6 @@ open Protocol
 (* Local delta. Private reasons that quote paths, shared by publication and
    input reads. *)
 
-let wtf8 u =
-  String.init 3 (function
-    | 0 -> Char.chr (0xe0 lor (u lsr 12))
-    | 1 -> Char.chr (0x80 lor ((u lsr 6) land 0x3f))
-    | _ -> Char.chr (0x80 lor (u land 0x3f)))
-
 (* Keep [n] UTF-16 units from the start of [scalars], reversed. Half of a cut
    pair becomes one isolated unit, which the checked writer escapes. *)
 let units n half scalars =

@@ -1,11 +1,12 @@
 /** Positive-only caller and parsed input controls; never suppress diagnostics here. */
-import { bytes, commandsFor, defineErrors, invocation, type CommandSpec, type HandlerModule, type CallerInputs, type ParsedInputs } from "cli-for-agents";
+import { bytes, commandsFor, defineErrors, matching, invocation, type CommandSpec, type HandlerModule, type CallerInputs, type ParsedInputs } from "cli-for-agents";
 declare function accepts<T>(value: T): void;
 const spec = {
   path: "input inspect", effects: "read", requires: "app", summary: "Inspect", description: "Inspect input.",
   args: [{ name: "terms", description: "Terms", value: { kind: "string" }, variadic: true, required: false }],
   flags: {
     limit: { description: "Limit", value: { kind: "integer", min: 1 }, default: 10 },
+    code: { description: "Code", value: matching("(a|b)", "a or b", s => s === "a" || s === "b") },
     url: { description: "Endpoint", value: { kind: "url" } },
     label: { description: "Labels", value: { kind: "enum", values: ["a", "b"] }, repeatable: true },
     body: { description: "Body", value: { kind: "string" }, fileSource: { maxBytes: bytes(100) } },
@@ -22,6 +23,7 @@ accepts<readonly ("a" | "b")[]>(parsed.flags.label);
 accepts<readonly string[]>(parsed.args.terms);
 accepts<readonly string[]>(parsed.passthrough);
 accepts<string | undefined>(parsed.flags.body);
+accepts<string | undefined>(parsed.flags.code);
 declare const handler: HandlerModule<typeof spec, undefined, {}>;
 const command = commandsFor<{ app: undefined }>()({ errors: defineErrors({}), globalFlags: {} }).defineCommand(spec, { examples: [{ why: "Use defaults" }], handler: async () => handler });
 invocation(command, {});
@@ -79,7 +81,7 @@ export function safeCredentialUnions(ambient: SafeFallbackUnion, optional: Optio
 export const promptSpec = {
   path: "launch", requires: "none", effects: "write", summary: "Launch", description: "Launch a task",
   args: [], flags: { verbose: { description: "Verbose", value: { kind: "boolean" } } },
-  payload: { maxBytes: bytes(100), validatePath: "launch-check", textInput: { flag: "prompt", field: "brief", description: "Task" }, examples: [{ payload: { brief: "work" }, why: "A task" }] },
+  payload: { maxBytes: bytes(100), validatePath: "launch-check", combinedWhy: "Check both sources.", textInput: { flag: "prompt", field: "brief", description: "Task" }, examples: [{ payload: { brief: "work" }, why: "A task" }] },
 } as const;
 declare const promptHandler: HandlerModule<typeof promptSpec, never, {}>;
 export const promptCommand = commandsFor<{}>()({ errors: defineErrors({}), globalFlags: {} }).defineCommand(promptSpec, {

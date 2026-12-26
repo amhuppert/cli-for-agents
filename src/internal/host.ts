@@ -2,6 +2,9 @@ import { bytes, milliseconds } from "../values.js";
 
 export function checkLimit(limit: number): void { bytes(limit); }
 export function checkDuration(duration: number): void { milliseconds(duration); }
+export function fileError(code: "ENOENT" | "ENOTDIR" | "EISDIR" | "EEXIST" | "ELOOP", path?: string): Error {
+  return Object.assign(new Error(code), { code, path });
+}
 export class InputOverflowError extends RangeError {
   constructor() { super("Input exceeds byte limit"); }
 }

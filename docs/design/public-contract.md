@@ -1,8 +1,8 @@
 # Public contract
 
-Status: implemented private ESM TypeScript library. The design proposal in this
-directory preserves provenance; its scaffold-only status and proposed API spellings
-are historical. Consumer repositories and wire formats have not been migrated.
+This document describes the shared CLI behavior and TypeScript package API.
+See the [native interface](../../ocaml/lib/cli_for_agents.mli) for OCaml
+declarations. The design proposal in this directory preserves historical context.
 
 Read [adding a command](../implementation/add-a-command.md) for concise examples
 of plain/payload reads and writes, contexts, renderers and guidance. Source
@@ -10,14 +10,14 @@ signatures are canonical; deep source/dist imports are not supported.
 
 ## Public boundary
 
-The package has four export paths, 40 function exports and two constant objects.
+The package has four export paths, 41 function exports and two constant objects.
 The [complete value/type/owner inventory](../implementation/api-inventory.md)
 is reconciled with built ESM. Private brands appear in declarations for checking,
 but their key and stamping mechanisms have no public export.
 
 | Import | Implemented values |
 | --- | --- |
-| `cli-for-agents` | `commandsFor`, `defineGroup`, `defineFlow`, `invocation`, `validationInvocation`, `runner`, `writeRunner`, `payloadRead`, `mutation`, `defineErrors`, `recoveryFacts`, `page`, `elide`, `binaryArtifact`, `bytes`, `count`, `milliseconds`, `id`; constants `kernelErrors`, `protocolLimits` |
+| `cli-for-agents` | `commandsFor`, `matching`, `defineGroup`, `defineFlow`, `invocation`, `validationInvocation`, `runner`, `writeRunner`, `payloadRead`, `mutation`, `defineErrors`, `recoveryFacts`, `page`, `elide`, `binaryArtifact`, `bytes`, `count`, `milliseconds`, `id`; constants `kernelErrors`, `protocolLimits` |
 | `cli-for-agents/runtime` | `createCli`, `runCli`, `main`, `nodeHost`, `helpNode`, `commandReference`, `validateReferences`, `writeCommandReference`, `decodeEnvelope`, `renderInvocation` |
 | `cli-for-agents/guidance` | `hint`, `instruction`, `defineReminderRule`, `defineSteering`, `evaluateGuidance` |
 | `cli-for-agents/testing` | `createTestHost`, `runForTest`, `contractTests`, `createContractFixtures`, `expectBounded`, `expectLazy`, `expectDisclosureParity` |
@@ -85,9 +85,12 @@ Caller inputs and handler inputs are distinct:
 - Level keys derive selectors. Explicit nonempty tuples support combinations such
   as `--context --full`. Selection requires a unique most-specific declared set;
   ties, incomparable matches and extra selector tokens fail. Domain filters remain
-  independent. An artifact-eligible level permits `--out`; finite binary commands
-  permit it without a level, and so does a command that declares
-  `output: "artifact-eligible"` because its own result can be large.
+  independent.
+- All reads, exports and payload writes declare `--out`. Reads and generated
+  checks accept `--json --out <path>` at any level. Text exports require
+  `output: "artifact-eligible"` on the command or selected level. Binary
+  commands always export. A bounded payload write refuses a destination and
+  names its check. Offline help and version responses refuse destinations too.
 - `invocation` checks exact caller inputs and preserves argument token boundaries.
   Secret flags are excluded; only a declared credential environment fallback makes
   omission runnable. `validationInvocation` targets the generated read-only twin.
@@ -99,6 +102,44 @@ Caller inputs and handler inputs are distinct:
 
 The same `inputModel` supplies parser, help and invocation acceptance. `defineFlow`
 is help/reference sequence metadata; lazy steering constructs actual next steps.
+
+### Shared input rules
+
+TypeScript and OCaml use the same rules for declared values, payloads and file
+inputs. The [input cases](../../ocaml/test/input-interop.mjs) exercise both CLIs.
+
+* **Patterns.** A pattern searches anywhere in the token with ECMAScript Unicode
+  semantics. Use `^` at the start and `$` at the end to require a whole token.
+  Patterns use printable ASCII literals, escaped regular-expression punctuation,
+  `.`, character classes such as `[a-z0-9-]` or `[^A-Z]`, and the escapes
+  `\d`, `\w`, `\s`, `\D`, `\W`, `\S`. Each atom can have one greedy quantifier
+  (`?`, `*`, `+`, `{n}`, `{n,}` or `{n,m}`) with decimal counts from 1 through
+  255 and no leading zeros. Classes take literal characters and ranges, with
+  no escapes or nested brackets. Both libraries reject unsupported syntax
+  at declaration. For other rules use `matching(pattern, description, accepts)`
+  or `Input.matching ~pattern ~description accepts`. The predicate decides
+  acceptance and help prints the supplied pattern. Pass that value directly
+  to the flag or argument to preserve the predicate.
+* **URLs.** Require a scheme matching `[A-Za-z][A-Za-z0-9+.-]*` and a colon.
+  Reject controls and ECMAScript whitespace anywhere. HTTP, HTTPS, FTP, WS and
+  WSS require `//` followed by a nonempty authority. Scheme matching ignores
+  case. For any scheme, a nonempty authority ends before the first `/`, `?`
+  or `#`. After any credentials ending at the last `@`, it needs a nonempty
+  host or a bracketed IPv6 address. Plain hosts exclude `:`, `[`, `]`, `\`,
+  `<`, `>`, `{`, `}`, `^` and `|`. A port after a colon is empty or decimal
+  from 0 through 65535. The handler receives the original spelling.
+* **Files.** String flag alternatives preserve literal UTF-8 including an
+  initial BOM, empty text and NUL. Declared byte and UTF-16 length bounds
+  still apply. Structured JSON rejects duplicate keys within each object,
+  including names that decode to the same string after unescaping. Keys and
+  string values reject unpaired surrogate escapes so that every decoder can
+  receive valid UTF-8.
+* **Payload hashes.** A file alone keeps its original bytes. With text alone
+  or alongside a file, hash the UTF-8 bytes of `JSON.stringify(payload)`
+  before schema decoding, with JavaScript object-key enumeration order and
+  number spelling. Set `combinedWhy` or `~combined_why` for a schema refusal
+  specific to combining a payload file with a text input. The schema issues
+  and their paths are preserved.
 
 ## Execution and context lifetime
 
@@ -117,12 +158,13 @@ acquisition.
 
 A successful preparation returns an opaque `value` and may add a JSON-safe
 `preview` (any JSON value, typed by `Preparation`'s trailing `Preview` parameter)
-and one hint or instruction. The kernel checks only the preview and guidance; it
-never serializes or freezes the value. The validation twin returns
+and one hint or instruction. An optional `text` supplies the check's primary
+text in place of structural output. The kernel never serializes or freezes
+the opaque value. The validation twin returns
 `{ valid: true, payloadHash, preview? }` with that guidance and never commits. Its
 outcome is `{ state: "valid" }` unless the preparation supplies one, so the final
 line of every passing check is its verdict. The
-write prepares again, ignores successful-preparation guidance and preview, passes
+write prepares again, ignores successful-preparation guidance, text and preview, passes
 only `{ value, payloadHash }` to commit, and returns commit's own result and
 guidance. A refusal's guidance applies to check and write alike. A check is not an
 approval: preparation purity and durable domain truth remain application obligations.
@@ -133,12 +175,14 @@ the post-operation hook while the app is alive: it collects guidance and capture
 detached artifact policy snapshot (a static policy, or the resolver's result), then
 releases exactly once. Capturing does no filesystem work; a resolver failure is kept
 as a deferred policy failure. Release/hook failures cannot erase a known operation
-result. Rendering and delivery occur afterward.
+result. The post-operation context's `guided` flag records whether the handler
+already supplied a hint or instruction. Rendering and delivery occur afterward.
 
 `runner` and `writeRunner` retain each DTO/text pairing privately. Renderers are
 synchronous primary-text functions; reserved protocol prefixes and controls are
-rejected. A deterministic JSON structural default is available when no renderer
-is supplied. Actual text/JSON disclosure parity needs consumer tests.
+rejected. The default structural text is `JSON.stringify(data, null, 2)` in
+JavaScript key order. Use `Ecma.structural` in OCaml. Actual text/JSON
+disclosure parity needs consumer tests.
 
 ## Results, effects and guidance
 
@@ -165,7 +209,7 @@ values, including resolved credentials and their trimmed forms, are replaced by
 an application's exception message is printed, so do not put secrets in exception
 messages. Cancellation carries no cause, and secondary guidance, policy and release
 failures still never echo exception text. A public constructor that refuses its
-caller's value (`recoveryFacts`, `page`, `elide`, `binaryArtifact`, `bytes`, `count`,
+caller's value (`recoveryFacts`, `page`, `elide`, `binaryArtifact`, `matching`, `bytes`, `count`,
 `milliseconds`, `id`, `invocation`, `validationInvocation`, a catalog's `error`, `hint`,
 `instruction`) throws a `TypeError` whose `name` is `ContractError`; one that
 escapes a handler is `KERNEL_CONTRACT` instead of `KERNEL_HANDLER`. Either way the
@@ -246,8 +290,13 @@ provenance. Sink failures remain diagnostics without removing required guidance.
 ## Bounded delivery and process output
 
 Every `runCli` path ends in artifact delivery. The default combined stdout/stderr
-budget is 32,768 **serialized UTF-8 bytes**; budgets below 8,192 fail before
-execution. Protocol limits are measured as serialized JSON:
+budget is 32,768 **serialized UTF-8 bytes**, including line feeds. Budgets below
+8,192 fail before execution. The command's `maxBytes` replaces the CLI budget for
+its replies, including its validation twin. Help and parse refusals use the CLI
+budget.
+
+The following limits apply to serialized JSON. Each active reminder must fit
+alone before any rule fires. Assembly checks the selected reminders together.
 
 | Mandatory field group | Maximum bytes |
 | --- | ---: |
@@ -258,30 +307,49 @@ execution. Protocol limits are measured as serialized JSON:
 | Artifact manifest | 2,048 |
 | Domain outcome | 256 |
 
-Oversized mandatory input is contract-invalid. Valid bounded required guidance and
-known recovery survive artifact failure; optional detail spills or is explicitly
-omitted. Fallback never dumps the rejected body. Emergency text can use structured
-argv/JSON to retain reference token boundaries within the bound.
+A successful automatic spill preserves the exit code, effect, recovery, required
+guidance and original classification. The payload carries
+`spill: { format, inlineBytes, maxBytes }` exactly when the manifest reason is
+`stdout_budget_exceeded`. The attempted reply in the requested format costs
+`inlineBytes`. The manifest's `bytes` measures the saved file, which can differ.
+Explicit exports and binary receipts carry no spill metadata.
 
-A successful automatic spill is normal delivery, not a diagnostic. The artifact
-payload carries `spill: { format, inlineBytes, maxBytes }`: the attempted complete
-serialized stdout plus stderr in the requested format, and the run budget. Text
-prints `notice: inline <text|JSON> output of <inlineBytes> bytes exceeds the
-<maxBytes>-byte budget; full response saved as <text|JSON> in the artifact.` followed by the
-`artifact:` manifest line, whose `bytes` is the size of the saved file. Success keeps
-`ok`, effect and exit code and gains no `KERNEL_OUTPUT` issue; legitimate issues
-stay while they fit, and the complete response artifact holds any that must be
-dropped. A failed primary response spills the same way and keeps its classification.
-Explicit `--out` and binary receipts carry no spill metadata. The decoder requires
-spill metadata exactly on `stdout_budget_exceeded` manifests.
+Text delivery keeps the beginning of a query or the end of an outcome. It
+prefers whole lines, cutting a single line at a Unicode character boundary only
+if no whole line fits. A `notice: partial output:` line brackets the excerpt
+and reports the omitted bytes and whether the full response was saved. If
+nothing fits, the notice appears once. Successful explicit exports, binary
+receipts and selected artifact-eligible levels skip the excerpt. A selected
+level's spill prints the attempted size and budget before the artifact line.
 
-Text errors also spill optional detail beyond four lines or 2,048 bytes, even when
-the total response fits the byte budget. This uses `diagnostics_exceeded` when the
-byte budget was not exceeded. The artifact contains the complete JSON response, so
-inspection never requires rerunning a mutation. Inline text names the artifact and
-retains the error, guidance, effect, recovery and outcome; if storage fails, it
-explicitly reports the omission. Small secondary diagnostics stay intact. JSON
-output retains full diagnostics until the normal byte budget requires spilling.
+Text failures lead with the error and any references. By default their body
+fits four lines and 2,048 bytes, counting primary text, blank lines, issues,
+details and each LF. The command's `failureDetail` replaces both limits with
+one byte allowance, including zero. Up to four original secondary failures fit
+separately. Exceeding either allowance triggers compact delivery even within
+the output budget, with `diagnostics_exceeded` for an automatic save. The saved
+artifact holds the whole JSON envelope. The inline reply keeps the beginning
+of the failure body even for an explicit export. JSON replies use only the
+output budget.
+
+Delivery attempts at most one publication. While fitting a receipt, it first
+tries to retain the hint and issues, then drops the hint before reducing
+diagnostics. It tries restoring the hint after that reduction. Secondary
+failures can collapse to one entry per code. Under further pressure it can
+replace the primary message, retaining the classification and rationale.
+For each choice, text tries shell references then structured argv. A final
+fallback prints compact JSON on the usual text channel. An automatic overflow
+without an available policy discloses the omission without an extra failure.
+If publication fails, an existing error stays primary.
+
+Supply `onSpill` to `runCli` or `main` to observe unplanned command overflows,
+including failed saves. After finalizing the reply the kernel reports
+`{ commandPath, level?, format, inlineBytes, maxBytes }` once, before writing
+the streams. Callback failures leave delivery unchanged. An artifact-eligible
+level plans its output, as does an artifact-eligible command with no selected
+level. A validation twin reports its own path and always treats overflow as
+unplanned. Binary replies, explicit exports, offline answers and overflows
+confined to the diagnostic limits skip the callback.
 
 Artifact policy is explicit or resolved from environment/app state before release.
 Delivery prepares it only when a response needs an artifact: it canonicalizes the
@@ -294,10 +362,19 @@ Policy failures report fixed causes (invalid policy, forbidden root, file in pla
 the directory, unresolved path, denied permission, no space, non-directory ancestor,
 generic creation failure) with the configured directory when it fits; resolver and
 host exception text is never printed. Routes that never reach the post-operation
-hook use only a static policy and never call a resolver. Automatic spill, explicit `--out` and finite binary
-requests share atomic collision/refusal semantics. Identical content may be reused;
-unrelated files are not overwritten. Manifests report absolute path, actual
+hook use only a static policy and never call a resolver.
+
+An explicit `--out` atomically replaces a regular file, including through a
+symlink, with a private file (mode 0600). Its resolved path must be strictly
+inside the artifact directory and outside every forbidden root. A resolved name
+beginning with 64 lowercase hexadecimal digits followed by a hyphen is reserved
+for automatic artifacts. Spills and binary exports without `--out` reuse identical
+bytes at their content-addressed path and refuse collisions.
+Manifests report absolute path, actual
 bytes/SHA256, format/media type, reason and `contains`.
+JavaScript strings in reply data can contain isolated UTF-16 units. These
+travel as JSON escapes. OCaml's `decode_envelope` restores the internal
+representation used by `Ecma.encode`. Raw wire bytes must be valid UTF-8.
 Wire decoding enforces the writer's media-type syntax and format/content
 correlation: binary format requires binary contents, and other formats cannot
 claim binary contents. Decoding does not grant filesystem authority.
@@ -313,23 +390,22 @@ with `renderInvocation` and the CLI's own name.
 summary/media type/basename. It always uses the artifact writer. No streaming source
 or direct byte stdout path exists.
 
-A non-binary artifact keeps the representation the caller asked to read, and the
-manifest states it:
+The manifest identifies the representation saved for each request.
 
 | Request | Automatic spill | Explicit `--out` |
 | --- | --- | --- |
-| `--json` | the complete envelope (`format: "json"`, `contains: "response"`) | the command data only (`contains: "data"`) |
+| `--json` | the complete envelope (`format: "json"`, `contains: "response"`) | command data when present, otherwise the complete envelope |
 | text, success | the complete text output that did not fit (`format: "text"`, `text/plain`, `contains: "response"`) | the command's text rendering only (`contains: "data"`) |
 | text, failure | the complete envelope as JSON | the complete envelope as JSON |
 
-A failed response stays JSON in both formats, so its structured diagnostics can be
-inspected without rerunning a mutation.
+Use the saved envelope to inspect structured diagnostics without rerunning a mutation.
 
-Text success is stdout; coherent text failure is stderr. JSON is one envelope on
+Text success goes to stdout and text failure goes to stderr. JSON is one envelope on
 stdout. `main` owns SIGINT/SIGTERM cancellation, stream writes, callback/drain
 settlement, quiet EPIPE handling and process exit. Other output failures do not
 retry the operation or write a replacement envelope. Compile cache is opt-in and
-feature-detected. `runCli` accepts an injected host or lazily resolves `nodeHost`.
+feature-detected. The optional `main` argument `argv` excludes the executable.
+`runCli` accepts an injected host or lazily resolves `nodeHost`.
 A structural `Host` implements `files.ensureDirectory(path, signal)`: it creates the
 directory and missing ancestors, succeeds for an existing directory, refuses a file
 or file ancestor without changing it, and checks cancellation before and after.

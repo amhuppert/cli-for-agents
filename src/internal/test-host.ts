@@ -1,10 +1,6 @@
 import type { Brand } from "./brand.js";
 import type { HostCall, TestHost } from "../testing/index.js";
-import { checkDuration, checkLimit, collisionError, hashBytes, overflow, sameBytes } from "./host.js";
-
-function fileError(code: "ENOENT" | "ENOTDIR" | "EISDIR" | "EEXIST"): Error {
-  return Object.assign(new Error(code), { code });
-}
+import { checkDuration, checkLimit, collisionError, fileError, hashBytes, overflow, sameBytes } from "./host.js";
 
 export function makeTestHost(options: {
   readonly files?: Readonly<Record<string, string | Uint8Array>>;
@@ -24,6 +20,7 @@ export function makeTestHost(options: {
   // Virtual paths use a stable POSIX root, independent of the runner's cwd.
   function canonical(input: string): string {
     if (typeof input !== "string" || input.includes("\0")) throw new TypeError("Invalid host path");
+    if (!input) throw fileError("ENOENT", input);
     const parts: string[] = [];
     let directoryOnly = false;
     for (const part of input.split("/")) {
@@ -90,18 +87,21 @@ export function makeTestHost(options: {
         const path = canonical(input);
         return files.has(path) ? "file" : directories.has(path) ? "directory" : "missing";
       },
-      async writeAtomic(input: string, data: Uint8Array, collision: "reuse-identical-or-refuse") {
+      async writeAtomic(input, data, collision) {
         record({ kind: "write", path: input });
-        if (collision !== "reuse-identical-or-refuse") throw new TypeError("Unsupported collision policy");
+        if (collision !== "reuse-identical-or-refuse" && collision !== "replace") throw new TypeError("Unsupported collision policy");
         if (!(data instanceof Uint8Array)) throw new TypeError("Expected file bytes");
         const snapshot = new Uint8Array(data);
+        if (input.endsWith("/")) throw fileError("EISDIR", input);
         const path = canonical(input);
-        if (path.endsWith("/")) throw fileError("EISDIR");
-        if (!directories.has(parent(path))) throw fileError("ENOENT");
+        if (path.endsWith("/")) throw fileError("EISDIR", path);
+        if (!directories.has(parent(path))) throw fileError("ENOENT", parent(path));
+        if (directories.has(path) && collision === "replace") throw fileError("EISDIR", path);
         if (directories.has(path)) throw collisionError();
         const existing = files.get(path);
-        if (existing && !sameBytes(existing, snapshot)) throw collisionError();
-        if (!existing) files.set(path, snapshot);
+        if (existing && collision !== "replace") {
+          if (!sameBytes(existing, snapshot)) throw collisionError();
+        } else files.set(path, snapshot);
       },
       async ensureDirectory(input: string, signal: AbortSignal) {
         record({ kind: "ensureDirectory", path: input });

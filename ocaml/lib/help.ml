@@ -70,11 +70,11 @@ let flag_json cli f =
        ("repeatable", `Bool d.many);
        ("value", value_json d.shape);
      ]
-    @ (if d.shape = Bool then [] else [ ("valuePlaceholder", str (placeholder d.shape)) ])
-    @ opt "credentialEnv" str d.env
     @ opt "fileAlternative"
         (fun n -> obj [ ("name", str (d.name ^ "-file")); ("maxBytes", `Int n) ])
         d.file_max
+    @ opt "credentialEnv" str d.env
+    @ (if d.shape = Bool then [] else [ ("valuePlaceholder", str (placeholder d.shape)) ])
     @ (match d.shape with Enum xs -> [ ("choices", strings xs) ] | _ -> [])
     @ default d)
 
@@ -128,33 +128,61 @@ let section_json = function
   | Bullets (title, xs) ->
       obj [ ("kind", str "list"); ("title", str title); ("items", strings xs) ]
 
+(* Reproduce the supplied example as named inputs, replacing each supplied secret
+   before projecting it in either format. *)
+let example_template (model : model) (s : Parse.selection) =
+  let field d xs =
+    let value =
+      if d.secret then str ("<" ^ d.name ^ ">")
+      else if d.many then `List (List.map (scalar d.shape) xs)
+      else scalar d.shape (List.hd xs)
+    in
+    (d.name, value)
+  in
+  let rec args ds values =
+    match (ds, values) with
+    | [ d ], _ :: _ when d.many -> [ field d values ]
+    | d :: rest, x :: xs -> field d [ x ] :: args rest xs
+    | _ -> []
+  in
+  let flags =
+    List.filter_map
+      (fun (k, xs) ->
+        let f = List.find (fun f -> f.desc.name = k) model.flags in
+        match f.role with
+        | Framework | Selector -> None
+        | Payload_field when k = "file" -> None
+        | _ -> Some (field f.desc xs))
+      s.raw.flags
+  in
+  let group k = function [] -> [] | xs -> [ (k, obj xs) ] in
+  obj
+    (group "args" (args model.args s.raw.positionals)
+    @ group "flags" flags
+    @ opt "file" str (Parse.first s.raw.flags "file")
+    @ opt "level" str s.level @ opt "out" str s.out
+    @ if s.raw.pass = [] then [] else [ ("passthrough", strings s.raw.pass) ])
+
 let examples cli n e =
   let (Command c) = e.command in
   List.map
     (fun (args, why) ->
       let tokens = path_tokens n.doc.path @ args in
+      let selection =
+        match Parse.resolve cli.routing tokens with
+        | Run (_, selection) -> selection
+        | _ -> raise (Contract_error "Invalid command example.")
+      in
       let fields, display =
         try
-          let r = invocation cli.routing e.writes tokens in
+          let r =
+            Parse.reference e.model ~writes:e.writes ~path:n.doc.path selection.raw
+          in
           ([ ("invocation", invocation_json r) ], render_invocation ~executable:cli.name r)
         with Contract_error _ ->
-          (* Never reconstruct a literal example with credentials in its argv. *)
-          let template =
-            obj
-              [
-                ("path", str n.doc.path);
-                ( "flags",
-                  obj
-                    (List.filter_map
-                       (fun f ->
-                         if f.desc.secret then
-                           Some (f.desc.name, str ("<" ^ f.desc.name ^ ">"))
-                         else None)
-                       e.model.flags) );
-              ]
-          in
+          let template = example_template e.model selection in
           ( [ ("template", template) ],
-            "Template (supply actual inputs): " ^ compact template )
+            "Template (supply actual inputs): " ^ Ecma.envelope template )
       in
       (obj (fields @ [ ("why", str why) ]), display ^ " — " ^ why))
     c.examples
@@ -163,18 +191,19 @@ let examples cli n e =
 let payload_help cli twin (p : payload_info) =
   let schema = Option.map (read_invocation cli) p.schema in
   let fields =
-    [
-      ("maxBytes", `Int p.max_bytes);
-      ( "examples",
-        `List (List.map (fun (v, w) -> obj [ ("payload", v); ("why", str w) ]) p.examples)
-      );
-    ]
+    [ ("maxBytes", `Int p.max_bytes) ]
+    @ opt "validatePath" str twin
+    @ [
+        ( "examples",
+          `List
+            (List.map (fun (v, w) -> obj [ ("payload", v); ("why", str w) ]) p.examples)
+        );
+      ]
     @ opt "textInput"
         (fun (k, f, d) ->
           obj [ ("flag", str k); ("field", str f); ("description", str d) ])
         p.text_input
     @ opt "schema" invocation_json schema
-    @ opt "validatePath" str twin
   in
   let rows =
     [ Printf.sprintf "Structured file or stdin (-), maximum %d bytes." p.max_bytes ]
@@ -191,7 +220,7 @@ let payload_help cli twin (p : payload_info) =
               (compact (str f))
               p.max_bytes;
           ])
-    @ List.map (fun (v, w) -> "Example: " ^ compact v ^ " — " ^ w) p.examples
+    @ List.map (fun (v, w) -> "Example: " ^ Ecma.envelope v ^ " — " ^ w) p.examples
     @
     match schema with
     | None -> []
@@ -388,9 +417,9 @@ let project ?documented cli path =
              (List.map
                 (fun f -> obj [ ("id", str f.id); ("steps", steps_json f.steps) ])
                 flows) );
-         ("examples", `List examples);
        ]
-      @ fields)
+      @ fields
+      @ [ ("examples", `List examples) ])
   in
   (data, Buffer.contents lines)
 
@@ -425,8 +454,8 @@ let exit_codes cli =
                    obj
                      [
                        ("exitClass", str (exit_class k.classification));
-                       ("exitCode", `Int (exit_code k.classification));
                        ("description", str k.description);
+                       ("exitCode", `Int (exit_code k.classification));
                      ] ))
                cli.catalog) );
       ]

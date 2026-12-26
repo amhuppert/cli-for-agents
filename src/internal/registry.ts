@@ -11,7 +11,7 @@ import { invocationArgv, makeInvocation, referenceTokens } from "./invocations.j
 import { assertInvocation, assertSerializedLimit, assertText, frozenJson, serializedJson } from "./validation.js";
 import { protocolLimits } from "../results.js";
 import type { InputModel } from "./input-model.js";
-import { InputValidationError, scalar } from "./input-model.js";
+import { InputValidationError, inputModel, scalar } from "./input-model.js";
 
 /** Owns the graph, family identity, doctor, input inventories and reference shapes. */
 export type Registry<Contexts = never, Code extends string = string, G extends Readonly<Record<string, Flag>> = {}> = Brand<"Registry", {
@@ -59,7 +59,7 @@ export function register<Contexts, D extends ErrorDefinitions, G extends Readonl
     if (spec.requires !== "none" && !Object.hasOwn(options.contexts, spec.requires)) throw new TypeError("Missing context provider.");
     tokens.add(command);
     add({ path: spec.path, kind: "command", summary: spec.summary, description: spec.description, command, model: data.model });
-    if (spec.effects === "write" && spec.payload) add({ path: spec.payload.validatePath, kind: "validation", summary: `Validate: ${spec.summary}`, description: spec.description, command, model: data.model });
+    if (spec.effects === "write" && spec.payload) add({ path: spec.payload.validatePath, kind: "validation", summary: `Validate: ${spec.summary}`, description: spec.description, command, model: inputModel(spec, options.family.globalFlags, true) });
   }
   for (const node of Object.values(nodes)) {
     if (!node.path) continue;
@@ -96,12 +96,12 @@ function checkReadReference(nodes: Readonly<Record<string, RegistryNode>>, refer
   if (parsed.kind !== "leaf" || parsed.node !== nodes[reference.path]) throw new TypeError(`${unresolved}.`);
 }
 export function resolve<Contexts, Code extends string, G extends Readonly<Record<string, Flag>>>(
-  registry: Registry<Contexts, Code, G>, argv: readonly string[],
+  registry: Registry<Contexts, Code, G>, argv: readonly string[], formatOverride?: "json" | "text",
 ): Resolution<Contexts, Code, G> {
   const state = registryState(registry);
   let format: FormatObservation = { json: false, explicitJson: undefined };
   try {
-    const resolved = parseTokens(state.nodes, argv, observed => { format = observed; });
+    const resolved = parseTokens(state.nodes, argv, observed => { format = observed; }, formatOverride);
     if (resolved.kind === "offline") return resolved;
     const command = resolved.node.command!;
     checkMembership(registry, command);

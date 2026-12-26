@@ -4,7 +4,7 @@ import type { InputFileSource, ResolvedRunRequest } from "../runtime/index.js";
 import type { CheckedInput, InputSource } from "./input-model.js";
 import { expectedValue, scalar } from "./input-model.js";
 import type { Issue, KernelCode } from "../results.js";
-import { kernelError, protocolLimits } from "../results.js";
+import { kernelError, kernelErrors, protocolLimits } from "../results.js";
 import { commandData } from "./declarations.js";
 import { defaultExport, executableRecord, payloadModule, schemaResult } from "./runner-modules.js";
 import type { LazyPayload } from "./runner-modules.js";
@@ -33,18 +33,44 @@ function readCause(error: unknown): string {
   if (hasCode(error, "EISDIR")) return "path is a directory, not a file.";
   if (hasCode(error, "ENOTDIR")) return "a parent path component is not a directory.";
   if (hasCode(error, "EACCES") || hasCode(error, "EPERM")) return "OS denied read access.";
-  const code = error instanceof Error && "code" in error && typeof error.code === "string" && /^E[A-Z]{1,15}$/.test(error.code) ? ` (${error.code})` : "";
+  const errno = ["ENAMETOOLONG", "ELOOP", "ENXIO"].find(code => hasCode(error, code));
+  const code = errno ? ` (${errno})` : "";
   return `file read failed${code}; check that it is a readable regular file.`;
 }
-/** Parser prose can quote source text, so keep only its leading reason and derive the location. */
+/** Admit known syntax reasons only. Raw parser prose can echo file contents. */
 function jsonCause(error: unknown, text: string): string {
   const message = error instanceof SyntaxError ? error.message : "";
-  const reason = /^Unexpected token\b/.test(message) ? "Unexpected token"
-    : message.split(/ in JSON\b|, "/u)[0]!.replace(/[\p{Cc}\p{Cs}]/gu, "").trim().slice(0, 160) || "invalid JSON syntax";
-  const position = /\bat position (\d+)\b/.exec(message)?.[1];
-  if (position === undefined || Number(position) > text.length) return `${reason}.`;
-  const before = text.slice(0, Number(position)).split("\n");
-  return `${reason} at line ${before.length} column ${before.at(-1)!.length + 1}.`;
+  const details = /^(Expected .+) in JSON at position (\d+)\b/u.exec(message);
+  if (details && Number(details[2]) < text.length && [
+    "Expected ',' or '}' after property value", "Expected ',' or ']' after array element",
+    "Expected ':' after property name", "Expected double-quoted property name",
+  ].includes(details[1]!)) {
+    const before = text.slice(0, Number(details[2])).split("\n");
+    return `${details[1]} at line ${before.length} column ${before.at(-1)!.length + 1}.`;
+  }
+  if (message.startsWith("Unexpected end") || message.startsWith("Unterminated string") ||
+    (details && Number(details[2]) === text.length)) return "Unexpected end of JSON input.";
+  return "Unexpected token.";
+}
+
+// JSON.parse accepts isolated UTF-16 units and drops repeated keys. Inspect
+// strings in the original, syntax-checked stream. A colon identifies a key,
+// and only Unicode escapes can introduce a surrogate into decoded UTF-8.
+function jsonProblem(text: string): string | undefined {
+  const scopes: Set<string>[] = [];
+  for (const match of text.matchAll(/[{}]|"(?:[^"\\]|\\[^])*"(\s*:)?/gu)) {
+    if (match[0] === "{") scopes.push(new Set());
+    else if (match[0] === "}") scopes.pop();
+    else if (match[1] || match[0].includes("\\u")) {
+      const value: string = JSON.parse(match[1] ? match[0].slice(0, -match[1].length) : match[0]);
+      if (/\p{Surrogate}/u.test(value)) return "Unpaired Unicode surrogate.";
+      if (!match[1]) continue;
+      const names = scopes.at(-1)!;
+      if (names.has(value)) return "Duplicate JSON field.";
+      names.add(value);
+    }
+  }
+  return undefined;
 }
 
 export async function resolveLocalInput<Contexts, Code extends string, G extends Readonly<Record<string, Flag>>>(
@@ -57,13 +83,12 @@ export async function resolveLocalInput<Contexts, Code extends string, G extends
     const fail = (source: InputSource | undefined, message: string, cause: string): InputFailure => {
       if (!source) return new InputFailure({ message, why: `Payload --${model.spec.payload!.textInput!.flag} ${cause}` });
       const definition = source.kind === "argument" || source.kind === "payload" ? undefined : model.flags[source.name]!.definition;
-      const subject = source.kind === "payload" ? `Payload --${source.name}` : source.kind === "argument" ? `Argument <${source.name}>`
-        : `${definition!.secret ? "Secret " : ""}${source.kind === "global" ? "global" : "flag"} --${source.name}${definition!.value.kind === "file" ? "" : "-file"}`;
-      const label = subject.charAt(0).toUpperCase() + subject.slice(1);
+      const label = source.kind === "payload" ? `Payload --${source.name}` : source.kind === "argument" ? `Argument <${source.name}>`
+        : `${definition!.secret ? "Secret " : ""}${source.kind === "global" ? "Global" : "Flag"} --${source.name}${definition!.value.kind === "file" ? "" : "-file"}`;
       if (definition?.secret) return new InputFailure({ message, why: `${label} ${cause}` });
       return new InputFailure({ message, why: boundedSummary(
         path => `${label} ${source.path === "-" ? "stdin" : JSON.stringify(path(source.path))} ${cause}`,
-        `${label} ${cause} Its path exceeds the diagnostic limit.`, protocolLimits.diagnosticSummary) });
+        `${label} ${cause} Its path exceeds the diagnostic limit.`, protocolLimits.diagnosticSummary, `${label} ${cause}`) });
     };
     const args = { ...input.args }; const flags = { ...input.flags }; const globals = { ...input.globals };
     phase = "KERNEL_INPUT";
@@ -105,21 +130,21 @@ export async function resolveLocalInput<Contexts, Code extends string, G extends
           let parsed: unknown;
           try { parsed = JSON.parse(text); }
           catch (error) { throw fail(source, "Input is not valid JSON.", `is not valid JSON: ${jsonCause(error, text)}`); }
-          payload = frozenJson(parsed); payloadBytes = new Uint8Array(data);
+          const problem = jsonProblem(text);
+          if (problem) throw fail(source, "Input is not valid JSON.", problem);
+          try { payload = frozenJson(parsed); }
+          catch { throw fail(source, "Input is not valid JSON.", "Nonfinite number."); }
+          payloadBytes = new Uint8Array(data);
         }
       } else if (source.kind === "argument") args[source.name] = text;
       else {
         const definition = model.flags[source.name]!.definition;
-        let value: ReturnType<typeof scalar> | string = text;
-        if (definition.value.kind !== "file") {
-          try { value = scalar(definition.value, text); }
-          catch {
-            // Derived file sources are non-secret strings, so the measured length discloses no secret.
-            const measured = definition.value.kind === "string" ? `; its text has length ${text.length}` : "";
-            throw fail(source, "Input file value is invalid.", `contents are not a valid value for --${source.name}: expected ${expectedValue(definition.value)}${measured}.`);
-          }
+        // A file alternative preserves every decoded character, including BOM and NUL.
+        const value = definition.value;
+        if (value.kind === "string" && (text.length < (value.minLength ?? 0) || text.length > (value.maxLength ?? Infinity))) {
+          throw fail(source, "Input file value is invalid.", `expected ${expectedValue(value)}, measured length ${text.length}.`);
         }
-        (source.kind === "global" ? globals : flags)[source.name] = value;
+        (source.kind === "global" ? globals : flags)[source.name] = text;
       }
     }
     if (payloadText !== undefined) {
@@ -160,7 +185,11 @@ export async function resolveLocalInput<Contexts, Code extends string, G extends
       request.signal.throwIfAborted();
       phase = "KERNEL_CONTRACT";
       const decoded = schemaResult(result);
-      if (!decoded.ok) return { ok: false, code: "KERNEL_INPUT", issues: decoded.issues };
+      if (!decoded.ok) {
+        const why = payloadText !== undefined && input.file !== undefined && model.spec.payload.combinedWhy;
+        return { ok: false, code: "KERNEL_INPUT", issues: decoded.issues,
+          ...(why ? { diagnostic: { message: kernelErrors.KERNEL_INPUT.description, why } } : {}) };
+      }
       payload = decoded.value;
     } else module = Object.freeze(executableRecord(exported));
     let payloadHash: Sha256 | undefined;

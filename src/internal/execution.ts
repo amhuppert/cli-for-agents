@@ -188,13 +188,15 @@ export async function execute<Contexts, D extends ErrorDefinitions, G extends Re
     let writeReport = spec.effects === "write" && !payloadMutation;
     if (writeReport) operation = unknownEffect!;
     let returned: unknown = await run(input);
+    let previewText: string | undefined;
     if (payloadMutation) {
       const preparation = contractCheck(() => checkedPreparation(returned, errors));
       if (!preparation.ok) returned = preparation;
       else if (invocation.validation) {
         // The twin reports only framework-owned facts, the preview, and check guidance.
-        // Its verdict is the final line: callers trim a check to that line, and the data above is JSON.
-        const { ok: _ok, value: _opaque, preview, ...guidance } = preparation;
+        // Callers can trim a check to its final verdict regardless of the preview renderer.
+        const { ok: _ok, value: _opaque, preview, text, ...guidance } = preparation;
+        previewText = text;
         returned = { ok: true, data: { valid: true, payloadHash: local.input.payloadHash,
           ...("preview" in preparation ? { preview } : {}) }, outcome: { state: "valid" }, ...guidance };
       } else {
@@ -215,7 +217,7 @@ export async function execute<Contexts, D extends ErrorDefinitions, G extends Re
         result = checkedWrite(report, operation, errors, spec.output === "binary");
       } else result = checkedResult(returned, errors, spec.output === "binary");
       const data: JsonValue | undefined = result.ok && result.binary ? result.binary.summary : result.data;
-      render = primaryRenderer(run, data);
+      render = previewText === undefined ? primaryRenderer(run, data) : () => previewText;
     } catch (error) { result = caught("KERNEL_CONTRACT", error); }
   } catch (error) {
     // A refusal from this library's own constructors is a program defect, not a lost
@@ -229,7 +231,7 @@ export async function execute<Contexts, D extends ErrorDefinitions, G extends Re
   let facts: PostOperationFacts | undefined;
   try {
     // A selected key was checked against the actual provider map before app binding.
-    const hookInput = Object.freeze({ ...selected, command: invocation.command, outcome: execution, inputFiles: local.input.inputFiles,
+    const hookInput = Object.freeze({ ...selected, command: invocation.command, outcome: execution, guided: Boolean(result.hint || result.instruction), inputFiles: local.input.inputFiles,
       env: request.env, host: request.host, signal: request.signal }) as PostOperationContext<Contexts>;
     const returned = await postOperation(hookInput);
     const captured = executableRecord(returned);

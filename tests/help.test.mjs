@@ -52,6 +52,23 @@ test('payload help shows the declared example file contents on the command and i
   }
 });
 
+test('payload help orders declaration metadata consistently and keeps decoder-only reasons private', () => {
+  const { options } = fixture();
+  const write = options.family.defineCommand({ path: 'post', summary: 'Post', description: 'Post a message.',
+    requires: 'none', args: [], flags: {}, effects: 'write', payload: {
+      combinedWhy: 'Decoder refusal.', textInput: { field: 'message', description: 'Text.', flag: 'body' },
+      examples: [{ why: 'Greeting.', payload: { message: 'Hello' } }], validatePath: 'preview', maxBytes: bytes(100)
+    } }, { examples: [{ file: 'payload.json', why: 'Post.' }], handler: async () => { throw Error('offline'); } });
+  const cli = createCli({ ...options, commands: [...options.commands, write] });
+  for (const path of ['post', 'preview']) {
+    const { payload } = helpNode(cli, path);
+    assert.deepEqual(Object.keys(payload), ['maxBytes', 'validatePath', 'examples', 'textInput']);
+    assert.deepEqual(Object.keys(payload.examples[0]), ['payload', 'why']);
+    assert.deepEqual(Object.keys(payload.textInput), ['flag', 'field', 'description']);
+  }
+  assert.doesNotMatch(commandReference(cli), /Decoder refusal/);
+});
+
 for (const [name, examples, error] of [
   ['missing examples', undefined, /contract|example/i],
   ['empty examples', [], /example/i],
@@ -385,7 +402,7 @@ test('reference replacement preserves document permissions and cleans up staging
   await fs.chmod(f.target, 0o644);
   assert.equal(f.run().status, 0);
   assert.equal((await fs.stat(f.target)).mode & 0o777, 0o644);
-  assert.ok(!(await fs.readdir(f.directory)).some(name => name.startsWith('.reference-')));
+  assert.ok(!(await fs.readdir(f.directory)).some(name => name.startsWith('.agent-cli-')));
 });
 
 test('reference replacement refuses cancellation and symlinked targets without leaving staging', async t => {
@@ -397,7 +414,7 @@ test('reference replacement refuses cancellation and symlinked targets without l
   await fs.rename(f.target, join(f.directory, 'real.md'));
   await fs.symlink('real.md', f.target);
   await assert.rejects(() => host.files.replace(f.target, data, new AbortController().signal), /symlink|regular file/i);
-  assert.ok(!(await fs.readdir(f.directory)).some(name => name.startsWith('.reference-')));
+  assert.ok(!(await fs.readdir(f.directory)).some(name => name.startsWith('.agent-cli-')));
 });
 
 test('text hubs stay terse and leaf shared flags use one root pointer', async () => {
@@ -482,7 +499,7 @@ test('static artifact policy appears in generated --out help with all destinatio
   const { options } = fixture();
   const cli = createCli({ ...options, output: { artifacts: { directory: '/var/tool-artifacts', forbiddenRoots: [] } } });
   const description = helpNode(cli, 'items show').flags.find(flag => flag.name === 'out').description;
-  for (const expected of [/\/var\/tool-artifacts/, /relative/i, /inside/i, /parent.*exist/i, /identical|overwrite/i]) {
+  for (const expected of [/\/var\/tool-artifacts/, /relative/i, /inside/i, /parent.*exist/i, /existing file.*replaced/i]) {
     assert.match(description, expected);
   }
   assert.match((await offline(cli, 'items show')).stdout, /\/var\/tool-artifacts/);

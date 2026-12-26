@@ -97,52 +97,128 @@ let rec check_json : json -> unit = function
         pairs
   | _ -> ()
 
+(* Keep only known syntax labels. Parser messages may include source bytes.
+   Yojson reports a zero-based byte position, while the CLI counts UTF-16 units
+   from one, as in src/internal/local-input.ts. *)
+let syntax_error reason = raise (Contract_error ("is not valid JSON: " ^ reason ^ "."))
+let unexpected () = syntax_error "Unexpected token"
+let unfinished () = syntax_error "Unexpected end of JSON input"
+
+let located reason line prefix =
+  let column = fold_utf8 (fun n u -> n + if u > 65535 then 2 else 1) 1 prefix in
+  syntax_error (Printf.sprintf "%s at line %d column %d" reason line column)
+
+let json_error s m =
+  if m = "Blank input data" then unfinished ();
+  let location = Str.regexp {|Line \([0-9]+\), bytes? \([0-9]+\).*|} in
+  if not (Str.string_match location m 0) then unexpected ();
+  let line = int_of_string (Str.matched_group 1 m) in
+  let offset = int_of_string (Str.matched_group 2 m) in
+  let detail = String.sub m (Str.match_end ()) (String.length m - Str.match_end ()) in
+  let starts prefix = String.starts_with ~prefix:("\n" ^ prefix) detail in
+  if starts "Unexpected end" then unfinished ();
+  let reason =
+    if starts "Expected ',' or '}'" then "Expected ',' or '}' after property value"
+    else if starts "Expected ',' or ']'" then "Expected ',' or ']' after array element"
+    else if starts "Expected ':'" then "Expected ':' after property name"
+    else unexpected ()
+  in
+  match List.nth_opt (String.split_on_char '\n' s) (line - 1) with
+  | Some row when offset <= String.length row ->
+      located reason line (String.sub row 0 offset)
+  | _ -> unexpected ()
+
+let wtf8 u =
+  String.init 3 (function
+    | 0 -> Char.chr (0xe0 lor (u lsr 12))
+    | 1 -> Char.chr (0x80 lor ((u lsr 6) land 0x3f))
+    | _ -> Char.chr (0x80 lor (u land 0x3f)))
+
+(* JavaScript enumerates array-index keys numerically, then other keys in
+   insertion order. Match JSON.parse before adding text, including its binary64
+   interpretation of integers beyond the safe range. Raw --file hashes still
+   use the original bytes. *)
+let payload_object pairs =
+  let index key =
+    match int_of_string_opt key with
+    | Some n when n >= 0 && n < 4294967295 && string_of_int n = key -> n
+    | _ -> max_int
+  in
+  obj (List.stable_sort (fun (a, _) (b, _) -> compare (index a) (index b)) pairs)
+
+let rec from_json : Yojson.Safe.t -> json = function
+  | `Assoc fields -> payload_object (List.map (fun (k, v) -> (k, from_json v)) fields)
+  | `List xs -> `List (List.map from_json xs)
+  | `Intlit s -> `Float (float_of_string s)
+  | `Int n when not (safe_int n) -> `Float (float_of_int n)
+  | scalar -> Yojson.Safe.to_basic scalar
+
 (* Yojson also accepts OCaml identifiers, comments, nonfinite numbers and
-   trailing commas. Only JSON lexical forms are valid at a CLI boundary. *)
-let parse_json s =
+   trailing commas. Only JSON lexical forms are valid at a CLI boundary.
+   Isolated surrogate escapes are legal in Ecma reply data. Decode them to
+   the same internal units as the writer. Require strict UTF-8 on the wire
+   itself, and keep the ordinary application payload boundary strict. *)
+let parse_json ?check_ecma s =
+  check (String.is_valid_utf_8 s) "Invalid UTF-8.";
+  let parse raw =
+    try from_json (Yojson.Safe.from_string raw)
+    with Yojson.Json_error m -> json_error s m
+  in
+  let rewritten = Buffer.create 0 and copied = ref 0 in
   let lexeme = Str.regexp {|true\|false\|null|} in
   let number = Str.regexp {|-?\(0\|[1-9][0-9]*\)\(\.[0-9]+\)?\([eE][+-]?[0-9]+\)?|} in
+  let unit range = {|\\u[dD]|} ^ range ^ "[a-fA-F0-9][a-fA-F0-9]" in
+  let pair = Str.regexp (unit "[89aAbB]" ^ unit "[c-fC-F]") in
+  let surrogate = Str.regexp (unit "[89a-fA-F]") in
   let n = String.length s in
-  let invalid i =
-    let prefix = String.sub s 0 i in
-    let line = 1 + String.fold_left (fun l c -> if c = '\n' then l + 1 else l) 0 prefix in
-    let column = i - Option.value ~default:(-1) (String.rindex_opt prefix '\n') in
-    raise
-      (Contract_error (Printf.sprintf "Invalid JSON at line %d column %d." line column))
-  in
   let rec string i =
-    if i >= n then invalid n;
+    if i >= n then unfinished ();
     match s.[i] with
     | '"' -> i + 1
+    | '\\' when Str.string_match pair s i -> string (i + 12)
+    | '\\' when Str.string_match surrogate s i ->
+        check (Option.is_some check_ecma) "Unpaired Unicode surrogate.";
+        Buffer.add_substring rewritten s !copied (i - !copied);
+        Buffer.add_string rewritten (wtf8 (int_of_string ("0x" ^ String.sub s (i + 2) 4)));
+        copied := i + 6;
+        string !copied
     | '\\' when i + 1 < n && String.contains "\"\\/bfnrtu" s.[i + 1] -> string (i + 2)
-    | c when Char.code c < 32 || c = '\\' -> invalid i
+    | c when Char.code c < 32 || c = '\\' -> unexpected ()
     | _ -> string (i + 1)
   in
-  let rec scan comma quoted i =
+  let rec scan scopes comma quoted i =
     if i < n then
       match s.[i] with
-      | ' ' | '\t' | '\r' | '\n' -> scan comma quoted (i + 1)
-      | ',' -> scan true false (i + 1)
-      | (']' | '}') when comma -> invalid i
-      | ':' when not quoted -> invalid i
-      | '[' | '{' | ']' | '}' | ':' -> scan false false (i + 1)
-      | '"' -> scan false true (string (i + 1))
+      | ' ' | '\t' | '\r' | '\n' -> scan scopes comma quoted (i + 1)
+      | c when comma && c <> '"' && List.nth_opt scopes 0 = Some '{' ->
+          let before = String.split_on_char '\n' (String.sub s 0 i) in
+          located "Expected double-quoted property name" (List.length before)
+            (List.hd (List.rev before))
+      | ']' when comma -> unexpected ()
+      | ',' -> scan scopes true false (i + 1)
+      | ':' when not quoted -> unexpected ()
+      | ('[' | '{') as c -> scan (c :: scopes) false false (i + 1)
+      | ']' | '}' ->
+          scan (match scopes with [] -> [] | _ :: rest -> rest) false false (i + 1)
+      | ':' -> scan scopes false false (i + 1)
+      | '"' -> scan scopes false true (string (i + 1))
       | _ when Str.string_match lexeme s i || Str.string_match number s i ->
-          scan false false (Str.match_end ())
-      | _ -> invalid i
+          scan scopes false false (Str.match_end ())
+      | _ ->
+          (* A missing separator can precede the bad token. Prefer its location. *)
+          ignore (parse s);
+          unexpected ()
   in
-  scan false false 0;
-  let value =
-    try Yojson.Basic.from_string s
-    with Yojson.Json_error m ->
-      if Str.string_match (Str.regexp {|Line \([0-9]+\), bytes? \([0-9]+\)|}) m 0 then
-        raise
-          (Contract_error
-             ("Invalid JSON at line " ^ Str.matched_group 1 m ^ " column "
-            ^ Str.matched_group 2 m ^ "."))
-      else raise (Contract_error "Invalid JSON syntax.")
+  scan [] false false 0;
+  let raw, validate =
+    match check_ecma with
+    | Some validate when !copied > 0 ->
+        Buffer.add_substring rewritten s !copied (n - !copied);
+        (Buffer.contents rewritten, validate)
+    | _ -> (s, check_json)
   in
-  check_json value;
+  let value = parse raw in
+  validate value;
   value
 
 let media_type s =

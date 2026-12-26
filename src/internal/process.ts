@@ -1,5 +1,5 @@
 import type { Writable } from "node:stream";
-import type { Cli } from "../runtime/index.js";
+import type { Cli, MainOptions } from "../runtime/index.js";
 import { runCli } from "../runtime/index.js";
 import { hasCode } from "./host.js";
 
@@ -46,7 +46,7 @@ function output(stream: Writable): { write: (text: string) => Promise<void>; fai
 }
 
 /** Only this process boundary owns streams and exit; application execution is never retried. */
-export async function runMain<Contexts>(cli: Cli<Contexts>, options?: { readonly compileCache?: boolean }): Promise<never> {
+export async function runMain<Contexts>(cli: Cli<Contexts>, options?: MainOptions): Promise<never> {
   const { default: process } = await import("node:process");
   const controller = new AbortController();
   const cancel = (): void => controller.abort();
@@ -61,7 +61,8 @@ export async function runMain<Contexts>(cli: Cli<Contexts>, options?: { readonly
       const enable = loaded["enableCompileCache"];
       try { if (typeof enable === "function") enable(); } catch { /* Continue without cache. */ }
     }
-    const result = await runCli(cli, { argv: process.argv.slice(2), env: process.env, signal: controller.signal });
+    const result = await runCli(cli, { argv: options?.argv ?? process.argv.slice(2),
+      ...(options?.onSpill ? { onSpill: options.onSpill } : {}), env: process.env, signal: controller.signal });
     await Promise.all([stdout.write(result.stdout), stderr.write(result.stderr)]);
     // No replacement response: bytes may already have reached the reader. Keep
     // domain classification and avoid a second envelope or a budget bypass.

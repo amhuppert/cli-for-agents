@@ -189,7 +189,7 @@ let validate v =
 
 let decode s =
   try
-    let v = parse_json s in
+    let v = parse_json ~check_ecma:(fun value -> ignore (Ecma.envelope value)) s in
     validate v;
     Ok v
   with

@@ -1,5 +1,5 @@
 /** Isolated positive host/lifetime/help/reference and finite binary boundaries. */
-import { binaryArtifact, invocation, type AnyBinaryArtifactRequest, type AnyResult, type Result, type HandlerInput, type HelpSection, type KernelCode, runner } from "cli-for-agents";
+import { bytes, binaryArtifact, invocation, type AnyBinaryArtifactRequest, type AnyResult, type Result, type HandlerInput, type HelpSection, type KernelCode, runner } from "cli-for-agents";
 import { createCli, runCli, nodeHost, helpNode, commandReference, validateReferences, writeCommandReference, type Host, type ContextProvider, type GuidanceProvider, type ReferenceHost, type HelpNode, type ResolvedRunRequest } from "cli-for-agents/runtime";
 import { execute, type PostOperationHook, type CompletedExecution } from "../src/internal/execution.js";
 import { captureArtifactPolicy } from "../src/internal/artifacts.js";
@@ -18,7 +18,7 @@ const command = family.defineCommand(binarySpec, { examples: [{ why: "Export", o
 } }) });
 invocation(command, { out: "export.bin" });
 // A command whose own result can be large takes a destination without a level.
-const largeSpec = { ...readSpec, path: "transcript", output: "artifact-eligible" } as const;
+const largeSpec = { ...readSpec, maxBytes: bytes(8192), failureDetail: bytes(4096), path: "transcript", output: "artifact-eligible" } as const;
 const large = family.defineCommand(largeSpec, { examples: [{ why: "Save the transcript", out: "transcript.md" }, { why: "Save every row", level: "full", out: "all.md" }], handler: async () => ({ default: {
   run: runner<HandlerInput<typeof largeSpec, never, {}>, Summary, never>({ run: async () => ({ ok: true, data: { entries: 2 } }), text: summary => String(summary.entries) }),
   levels: { full: async () => ({ ok: true, data: { entries: 2 } }) },
@@ -27,7 +27,7 @@ invocation(large, { out: "transcript.md" });
 const doctor = family.defineCommand(readSpec, { examples: [{ why: "Read" }], handler: async () => ({ default: read }) });
 const cli = createCli({ name: "example", version: "0", family, commands: [command, doctor], contexts: {}, doctor: invocation(doctor, {}), documentation: { directory: "docs" }, output: { artifacts: { resolve: async ({ env }) => ({ directory: env["ARTIFACTS"] ?? "/configured/artifacts", forbiddenRoots: ["/data"] }) } } });
 const signal = new AbortController().signal;
-runCli(cli, { argv: [], env: {}, signal });
+runCli(cli, { argv: [], env: {}, signal, onSpill: event => accepts<number>(event.inlineBytes) });
 nodeHost().then(host => runCli(cli, { argv: [], env: {}, signal, host }));
 accepts<HelpNode>(helpNode(cli, "read"));
 accepts<string>(commandReference(cli));
@@ -40,6 +40,7 @@ accepts<ContextProvider<{ readonly name: string }>>(async () => ({ ok: true, app
 accepts<ContextProvider<{ readonly name: string }>>(async () => ({ ok: true, app: { name: "resource" }, release: () => {} }));
 type Contexts = { remote: { readonly endpoint: string } };
 const guidance: GuidanceProvider<Contexts> = async input => {
+  accepts<boolean>(input.guided);
   if (input.requires === "remote") accepts<string>(input.app.endpoint);
   else accepts<undefined>(input.app);
   throw new Error("Compile-only provider");

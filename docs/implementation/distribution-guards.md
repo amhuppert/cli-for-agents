@@ -94,12 +94,14 @@ and that fixture handlers reach stdout only through public `main`.
 
 ## Startup and size guards
 
-`scripts/distribution/baseline.json` holds a **size budget of 117,760 bytes**
-(115 KiB) for the single-file bundle, including the lazy inherited contract
-harness, alongside the measured source/offline module allowlist. The latest increase
-from 114,688 bytes covers a text input beside a payload file, similar-flag
-suggestions on an unknown flag and the validation twin's verdict, which brought
-the measured bundle to 116,132 bytes; it adds no eager modules. The increase before
+`scripts/distribution/baseline.json` holds a **size budget of 129,024 bytes**
+(126 KiB) for the single-file bundle, including the lazy inherited contract
+harness, alongside the measured source/offline module allowlist. The increase
+from 117,760 bytes covers the shared input rules, artifact replacement, bounded
+excerpts and spill reporting. The measured bundle is 125,960 bytes with the
+same eager modules. The previous increase from 114,688 bytes covered a text
+input beside a payload file, similar-flag suggestions on an unknown flag and
+the validation twin's verdict, bringing the bundle to 116,132 bytes. The increase before
 it, from 112,640 bytes, covered outcome presentation, bounded domain state and
 concise error delivery. An earlier increase was
 from 104,448 bytes when cli-for-agents#3 grew the measured bundle from 102,051 to
