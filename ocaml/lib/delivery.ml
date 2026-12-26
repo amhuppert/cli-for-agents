@@ -134,14 +134,16 @@ let rec last = function [ x ] -> x | _ :: xs -> last xs | [] -> invalid_arg "las
    Otherwise at most one publication, then a binary receipt, then the five
    compact choices from the original facts. [level] says
    that a non-validation invocation selected an artifact-eligible level. *)
-let finalize ~host ~cancel ~format ~budget ~policy ~out ~level ~failure_detail r attempted =
+let finalize ~host ~cancel ~format ~budget ~policy ~out ~level ~failure_detail r attempted
+    =
   let n = attempted.length in
   let diagnostics = detail_overflow ~failure_detail r attempted in
   let finish a =
     check (a.length <= budget) "Mandatory response exceeds its reservation.";
     to_result a
   in
-  if r.binary = None && out = None && n <= budget && not diagnostics then to_result attempted
+  if r.binary = None && out = None && n <= budget && not diagnostics then
+    to_result attempted
   else
     (* Local delta. An automatic overflow without a policy only discloses the
        omission. Explicit and binary requests require storage. *)
@@ -160,7 +162,9 @@ let finalize ~host ~cancel ~format ~budget ~policy ~out ~level ~failure_detail r
       match (manifest, r.binary, r.payload) with
       | Some m, Some _, Some (Inline summary) when not diagnostics ->
           let primary = trim_start (r.primary ^ "\nartifact: " ^ compact m) in
-          let a = attempt format { r with primary; payload = Some (receipt m summary None) } in
+          let a =
+            attempt format { r with primary; payload = Some (receipt m summary None) }
+          in
           if a.length <= budget then Some a else None
       | _ -> None
     in
@@ -180,26 +184,33 @@ let finalize ~host ~cancel ~format ~budget ~policy ~out ~level ~failure_detail r
           | _ -> None
         in
         let complete =
-          match artifact with Some a -> a.Publication.contains = "response" | None -> false
+          match artifact with
+          | Some a -> a.Publication.contains = "response"
+          | None -> false
         in
         let unavailable =
           issue output.code "Optional response detail omitted; no artifact available."
         in
         let omission =
           issue output.code
-            (if manifest = None then "Optional detail and repeated secondary diagnostics omitted."
+            (if manifest = None then
+               "Optional detail and repeated secondary diagnostics omitted."
              else "Optional diagnostics omitted inline.")
         in
         let listed = r.secondary @ Option.to_list failure in
         let project (hint, reduce, keep_message) =
           let payload =
-            Some (match manifest with Some m -> receipt m omitted spill | None -> Inline omitted)
+            Some
+              (match manifest with
+              | Some m -> receipt m omitted spill
+              | None -> Inline omitted)
           in
           let base = { r with primary = ""; payload; binary = None } in
           let failed =
             match (r.error, failure) with
             | Some e, _ -> Some (false, e, listed)
-            | None, Some (k, why) -> Some (true, error ~why k "Artifact delivery failed.", [])
+            | None, Some (k, why) ->
+                Some (true, error ~why k "Artifact delivery failed.", [])
             | None, None -> None
           in
           let guidance created =
@@ -223,8 +234,8 @@ let finalize ~host ~cancel ~format ~budget ~policy ~out ~level ~failure_detail r
               }
           | Some (created, (e : error), failures) ->
               let secondary =
-                if reduce || (diagnostics && List.length failures > Limits.detail_lines) then
-                  collapse failures
+                if reduce || (diagnostics && List.length failures > Limits.detail_lines)
+                then collapse failures
                 else failures
               in
               let issues, shown =
@@ -270,7 +281,9 @@ let finalize ~host ~cancel ~format ~budget ~policy ~out ~level ~failure_detail r
         | Text -> (
             (* A default selection keeps an excerpt
                for a pipeline, including planned whole-record output. *)
-            let excerpt = r.error <> None || ((not level) && out = None && r.binary = None) in
+            let excerpt =
+              r.error <> None || ((not level) && out = None && r.binary = None)
+            in
             let body, body_lines, body_bytes =
               match attempted.printed with
               | Lines t when excerpt -> (t.body, t.body_lines, t.body_bytes)
@@ -282,7 +295,9 @@ let finalize ~host ~cancel ~format ~budget ~policy ~out ~level ~failure_detail r
               if r.error = None then (max_int, max_int) else detail_limits failure_detail
             in
             let source_issues = if r.error = None then r.issues else [] in
-            let plural k word = Printf.sprintf "%d %s%s" k word (if k = 1 then "" else "s") in
+            let plural k word =
+              Printf.sprintf "%d %s%s" k word (if k = 1 then "" else "s")
+            in
             (* Only a response artifact holds what text omitted. *)
             let saved_as =
               match artifact with
@@ -290,7 +305,8 @@ let finalize ~host ~cancel ~format ~budget ~policy ~out ~level ~failure_detail r
                   "the complete response is saved as "
                   ^ (if a.Publication.format = "text" then "text" else "JSON")
                   ^ " in the artifact"
-              | Some _ -> "the omitted part is not saved; the artifact holds the requested export"
+              | Some _ ->
+                  "the omitted part is not saved; the artifact holds the requested export"
               | None -> "the complete response could not be saved"
             in
             let pointer =
@@ -298,14 +314,14 @@ let finalize ~host ~cancel ~format ~budget ~policy ~out ~level ~failure_detail r
               | Some _, Some a ->
                   Some
                     (Printf.sprintf
-                       "notice: inline text output of %d bytes exceeds the %d-byte budget; full \
-                        response saved as %s in the artifact."
+                       "notice: inline text output of %d bytes exceeds the %d-byte \
+                        budget; full response saved as %s in the artifact."
                        n budget
                        (if a.Publication.format = "text" then "text" else "JSON"))
               | _, Some a when a.Publication.reason = "diagnostics_exceeded" ->
                   Some
-                    "notice: diagnostic detail exceeds the inline limit; full response in \
-                     artifact."
+                    "notice: diagnostic detail exceeds the inline limit; full response \
+                     in artifact."
               | _ -> None
             in
             let artifact_line =
@@ -317,7 +333,8 @@ let finalize ~host ~cancel ~format ~budget ~policy ~out ~level ~failure_detail r
                 (if source_issues <> [] && not (ok && p.issues = source_issues) then
                    [ plural (List.length source_issues) "issue" ^ " omitted" ]
                  else [])
-                @ (if r.guidance.hint <> None && p.guidance.hint = None then [ "hint omitted" ]
+                @ (if r.guidance.hint <> None && p.guidance.hint = None then
+                     [ "hint omitted" ]
                    else [])
                 @ (if (not excerpt) && r.binary <> None && r.primary <> "" then
                      [ "summary omitted" ]
@@ -327,18 +344,21 @@ let finalize ~host ~cancel ~format ~budget ~policy ~out ~level ~failure_detail r
                    an omission. *)
                 match (r.error, p.error) with
                 | Some (source : error), Some (shown : error) ->
-                    (if p.secondary <> listed then [ "secondary failures collapsed by code" ]
+                    (if p.secondary <> listed then
+                       [ "secondary failures collapsed by code" ]
                      else [])
-                    @ (if shown.message <> source.message then [ "error message omitted" ]
-                       else [])
+                    @
+                    if shown.message <> source.message then [ "error message omitted" ]
+                    else []
                 | _ -> []
               in
               (* Printed issues and those a notice covers stay out of the frame
                  only. The selected envelope keeps them. *)
               let noticed = excerpt || dropped <> [] in
               let frame =
-                if ok then (
-                  if noticed && p.issues <> source_issues then { p with issues = [] } else p)
+                if ok then
+                  if noticed && p.issues <> source_issues then { p with issues = [] }
+                  else p
                 else if r.error = None && not noticed then p
                 else { p with issues = [] }
               in
@@ -351,20 +371,25 @@ let finalize ~host ~cancel ~format ~budget ~policy ~out ~level ~failure_detail r
                 let shown =
                   if not cut then []
                   else if kept = 0 then
-                    [ Printf.sprintf "%s omitted (%d bytes)" (plural body_lines "line") omitted ]
+                    [
+                      Printf.sprintf "%s omitted (%d bytes)" (plural body_lines "line")
+                        omitted;
+                    ]
                   else
                     [
                       Printf.sprintf "showing the %s %d of %d lines%s (%d bytes omitted)"
                         (if tail then "last" else "first")
                         kept body_lines
                         (if fragment then
-                           Printf.sprintf ", the %s one cut" (if tail then "first" else "last")
+                           Printf.sprintf ", the %s one cut"
+                             (if tail then "first" else "last")
                          else "")
                         omitted;
                     ]
                 in
-                "notice: partial output: " ^ String.concat "; " (shown @ dropped) ^ "; " ^ saved_as
-                ^ "."
+                "notice: partial output: "
+                ^ String.concat "; " (shown @ dropped)
+                ^ "; " ^ saved_as ^ "."
               in
               (* The notice brackets kept lines, first on success and after a
                  failure's lead. With none kept it appears once. Without an
@@ -381,7 +406,8 @@ let finalize ~host ~cancel ~format ~budget ~policy ~out ~level ~failure_detail r
                   + line_bytes closing + line_bytes artifact_line + line_bytes trail
                 in
                 let groups =
-                  if ok then [ opening; lead; kept; frame_body; closing; artifact_line; trail ]
+                  if ok then
+                    [ opening; lead; kept; frame_body; closing; artifact_line; trail ]
                   else [ lead; opening; kept; frame_body; closing; artifact_line; trail ]
                 in
                 (groups, fixed + kept_bytes)
@@ -400,7 +426,9 @@ let finalize ~host ~cancel ~format ~budget ~policy ~out ~level ~failure_detail r
               | None ->
                   (* Room for the frame and the widest pair of notices. *)
                   let _, widest =
-                    lay [] 0 (Some (partial body_lines true body_bytes (body_lines > 0))) true
+                    lay [] 0
+                      (Some (partial body_lines true body_bytes (body_lines > 0)))
+                      true
                   in
                   let kept, used, fragment =
                     fit ordered ~tail (max 0 (min (budget - widest) max_bytes)) max_lines
@@ -412,7 +440,7 @@ let finalize ~host ~cancel ~format ~budget ~policy ~out ~level ~failure_detail r
                       Some (partial count fragment (body_bytes - used) cut)
                     else None
                   in
-                  let printed = used + (if fragment then String.length ellipsis else 0) in
+                  let printed = used + if fragment then String.length ellipsis else 0 in
                   lay kept printed notice (kept <> [])
             in
             (* Shell references before compact argv, for each choice in order. *)
@@ -425,7 +453,8 @@ let finalize ~host ~cancel ~format ~budget ~policy ~out ~level ~failure_detail r
                   in
                   match fits false with
                   | Some a -> Some a
-                  | None -> ( match fits true with Some a -> Some a | None -> choose rest))
+                  | None -> (
+                      match fits true with Some a -> Some a | None -> choose rest))
             in
             match choose compacts with
             | Some a -> to_result a

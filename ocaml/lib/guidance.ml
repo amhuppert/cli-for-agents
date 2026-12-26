@@ -36,7 +36,9 @@ let rule ?evidence ~id ~commands decide =
 let fit reminders =
   size
     (`List
-      (List.map (fun (id, msg) -> obj [ ("ruleId", str id); ("text", str msg) ]) reminders))
+       (List.map
+          (fun (id, msg) -> obj [ ("ruleId", str id); ("text", str msg) ])
+          reminders))
   <= Limits.reminders
 
 let reminder ?evidence ~id ~commands ~priority f =

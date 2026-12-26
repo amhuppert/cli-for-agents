@@ -23,15 +23,16 @@ let policy_error configured cause =
       Path_reason.reason
         (fun q -> "Artifact directory " ^ q configured ^ " " ^ cause)
         ~bare:("Artifact directory " ^ cause)
-        ~overflow:("Artifact directory " ^ cause ^ " Its path exceeds the diagnostic limit.") )
+        ~overflow:
+          ("Artifact directory " ^ cause ^ " Its path exceeds the diagnostic limit.") )
 
 let write_error dest dir cause =
   Refusal
     ( output,
       Path_reason.reason
         (fun q ->
-          "Artifact delivery failed for " ^ q dest ^ " (artifact directory " ^ q dir ^ "): "
-          ^ cause)
+          "Artifact delivery failed for " ^ q dest ^ " (artifact directory " ^ q dir
+          ^ "): " ^ cause)
         ~bare:("Artifact delivery failed: " ^ cause)
         ~overflow:
           ("Artifact delivery failed: " ^ cause
@@ -94,7 +95,8 @@ let lexical path =
         | "..", _ :: rest -> rest
         | "..", [] -> []
         | _ -> part :: acc)
-      [] (String.split_on_char '/' path)
+      []
+      (String.split_on_char '/' path)
   in
   "/" ^ String.concat "/" (List.rev parts)
 
@@ -112,12 +114,15 @@ let publish (host : Host.t) cancel policy out a =
       match policy with
       | Ok (Some p) -> p
       | Ok None ->
-          fail "Artifact policy is unavailable because the command did not reach policy collection."
+          fail
+            "Artifact policy is unavailable because the command did not reach policy \
+             collection."
       | Error why -> fail why
     in
     (try List.iter text (p.directory :: p.forbidden_roots)
      with Contract_error _ ->
-       fail "Artifact policy is invalid; expected a directory path and forbidden root paths.");
+       fail
+         "Artifact policy is invalid; expected a directory path and forbidden root paths.");
     let dir, forbidden = prepare host cancel p in
     (try Option.iter text out with Contract_error _ -> fail generic);
     if cancel () then fail generic;
@@ -134,9 +139,9 @@ let publish (host : Host.t) cancel policy out a =
     in
     if dest = dir || not (Host.within dir dest) then
       refuse dest
-        "destination is outside the artifact directory. --out writes only inside it, so an \
-         export can never replace a project file; pass a bare filename or a path under that \
-         directory.";
+        "destination is outside the artifact directory. --out writes only inside it, so \
+         an export can never replace a project file; pass a bare filename or a path \
+         under that directory.";
     if List.exists (fun root -> Host.within root dest) forbidden then
       refuse dest
         "destination is inside a forbidden root, which keeps exports out of application \
@@ -157,7 +162,8 @@ let publish (host : Host.t) cancel policy out a =
     (try text dest
      with Contract_error _ ->
        refuse dest
-         "destination path contains characters a receipt cannot report; choose another name.");
+         "destination path contains characters a receipt cannot report; choose another \
+          name.");
     let manifest =
       obj
         [
@@ -182,13 +188,16 @@ let publish (host : Host.t) cancel policy out a =
          | Unix.Unix_error (Unix.EISDIR, _, _) ->
              "destination names a directory; name a file inside it."
          | Host.Collision when out = None ->
-             "content-addressed name collision: a different file already holds this name; \
-              inspect the artifact directory."
-         | Host.Collision -> "destination exists and is not a regular file; choose another name."
+             "content-addressed name collision: a different file already holds this \
+              name; inspect the artifact directory."
+         | Host.Collision ->
+             "destination exists and is not a regular file; choose another name."
          | Unix.Unix_error ((Unix.EACCES | Unix.EPERM), _, _) ->
              "OS denied write access to the destination or its parent."
-         | Unix.Unix_error (Unix.ENOSPC, _, _) -> "filesystem has no space for the artifact."
-         | _ -> "filesystem write failed; inspect directory permissions and available space."));
+         | Unix.Unix_error (Unix.ENOSPC, _, _) ->
+             "filesystem has no space for the artifact."
+         | _ ->
+             "filesystem write failed; inspect directory permissions and available space."));
     Ok manifest
   with
   | Refusal (k, why) -> Error (k, why)

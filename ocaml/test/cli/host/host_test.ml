@@ -5,7 +5,10 @@ open Cli_for_agents
 
 let fail fmt = Printf.ksprintf failwith fmt
 let ( // ) = Filename.concat
-let write path content = Out_channel.with_open_bin path (fun oc -> output_string oc content)
+
+let write path content =
+  Out_channel.with_open_bin path (fun oc -> output_string oc content)
+
 let contents path = In_channel.with_open_bin path In_channel.input_all
 let perm path = (Unix.stat path).Unix.st_perm land 0o777
 let inode path = (Unix.stat path).Unix.st_ino
@@ -53,7 +56,8 @@ let canonical () =
       Unix.symlink "loop1" (root // "loop2");
       let same input expected =
         let got = c input in
-        if got <> expected then fail "canonical %S: got %S, expected %S" input got expected
+        if got <> expected then
+          fail "canonical %S: got %S, expected %S" input got expected
       in
       (* Links expand before '..', missing components cancel, links may dangle. *)
       same (root // "unused/../out") (root // "out");
@@ -137,7 +141,8 @@ let publishing () =
       if (Unix.lstat fifo).Unix.st_kind <> Unix.S_FIFO then fail "fifo replaced";
       Unix.mkdir (root // "dir") 0o700;
       expect_error "directory" Unix.EISDIR (fun () -> publish (root // "dir") "x");
-      expect_error "trailing slash" Unix.EISDIR (fun () -> publish (root // "missing/") "x");
+      expect_error "trailing slash" Unix.EISDIR (fun () ->
+          publish (root // "missing/") "x");
       (* The directory requirement wins over a missing parent, which stays absent. *)
       expect_error "trailing slash, missing parent" Unix.EISDIR (fun () ->
           publish (root // "none/other/") "x");
@@ -156,8 +161,10 @@ let publishing () =
       publish ~replace:false addressed "same";
       publish ~replace:false addressed "same";
       collision "different bytes" (fun () -> publish ~replace:false addressed "other");
-      if contents addressed <> "same" || perm addressed <> 0o600 then fail "addressed file";
-      collision "addressed directory" (fun () -> publish ~replace:false (root // "dir") "x");
+      if contents addressed <> "same" || perm addressed <> 0o600 then
+        fail "addressed file";
+      collision "addressed directory" (fun () ->
+          publish ~replace:false (root // "dir") "x");
       (* Staging leaves nothing behind, including after refusals. *)
       let expected =
         List.sort compare
@@ -198,10 +205,13 @@ let references () =
       let cli = probe () in
       let generated = Reference.render cli in
       let document body =
-        "# Doc\n<!-- BEGIN GENERATED REF -->\n" ^ body ^ "<!-- END GENERATED REF -->\ntail\n"
+        "# Doc\n<!-- BEGIN GENERATED REF -->\n" ^ body
+        ^ "<!-- END GENERATED REF -->\ntail\n"
       in
       let updated = document generated in
-      let update ?host path = Reference.update ?host ~mode:`Write ~path ~marker:"REF" cli in
+      let update ?host path =
+        Reference.update ?host ~mode:`Write ~path ~marker:"REF" cli
+      in
       (* The default host, the explicit Unix host and a host that keeps its publisher
          all retain permissions. *)
       let derived = { Host.unix with Host.now = Host.unix.Host.now } in
@@ -212,14 +222,16 @@ let references () =
           Unix.chmod path mode;
           let r = update ?host path in
           if not r.Reference.changed then fail "reference %d unchanged" i;
-          if r.Reference.validation.Reference.findings <> [] then fail "reference %d findings" i;
+          if r.Reference.validation.Reference.findings <> [] then
+            fail "reference %d findings" i;
           if contents path <> updated then fail "reference %d content" i;
           if perm path <> mode then fail "reference %d mode %o" i (perm path);
           (* An unchanged update writes nothing. *)
           let before = inode path in
           let r = update ?host path in
           if r.Reference.changed then fail "reference %d changed twice" i;
-          if inode path <> before || perm path <> mode then fail "reference %d rewritten" i)
+          if inode path <> before || perm path <> mode then
+            fail "reference %d rewritten" i)
         [ (None, 0o640); (Some Host.unix, 0o604); (Some derived, 0o644) ];
       (* An injected host keeps its own publisher. *)
       let f = Testing.fixture ~files:[ ("/doc.md", document "old\n") ] () in
@@ -276,8 +288,8 @@ let containment () =
      export can never replace a project file; pass a bare filename or a path under that \
      directory."
   and forbidden_target =
-    "destination is inside a forbidden root, which keeps exports out of application data; \
-     choose another path inside the artifact directory."
+    "destination is inside a forbidden root, which keeps exports out of application \
+     data; choose another path inside the artifact directory."
   and forbidden_root = "is inside a forbidden root." in
   (* A missing slash-terminated directory is created and receives a child. *)
   with_root (fun root ->
@@ -307,11 +319,14 @@ let containment () =
   with_root (fun root ->
       let export = export ~directory:(root // "art") ~forbidden:[ root // "art/forb/" ] in
       List.iter
-        (fun target -> destination ("forbidden " ^ target) (export target) forbidden_target)
+        (fun target ->
+          destination ("forbidden " ^ target) (export target) forbidden_target)
         [ "forb"; "forb/"; "forb/x.json" ];
       if entries (root // "art") <> [] then fail "forbidden: entries";
-      saved "forbidden sibling" (export "forb-extra.json") (root // "art" // "forb-extra.json");
-      if entries (root // "art") <> [ "forb-extra.json" ] then fail "forbidden sibling: entries");
+      saved "forbidden sibling" (export "forb-extra.json")
+        (root // "art" // "forb-extra.json");
+      if entries (root // "art") <> [ "forb-extra.json" ] then
+        fail "forbidden sibling: entries");
   (* A plain forbidden root refuses a missing slash-terminated directory with the
      same name before creating it. *)
   with_root (fun root ->
@@ -327,7 +342,10 @@ let containment () =
             (export ~directory:(root // "art/") ~forbidden:(forbidden root) "x.json")
             forbidden_root;
           if entries root <> [] then fail "%s: entries" name))
-    [ ("forbidden ancestor", fun root -> [ root ]); ("forbidden filesystem root", fun _ -> [ "/" ]) ]
+    [
+      ("forbidden ancestor", fun root -> [ root ]);
+      ("forbidden filesystem root", fun _ -> [ "/" ]);
+    ]
 
 let () =
   canonical ();

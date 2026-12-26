@@ -8,7 +8,10 @@ open Cli_for_agents
 
 let fail fmt = Printf.ksprintf failwith fmt
 let ( // ) = Filename.concat
-let write path content = Out_channel.with_open_bin path (fun oc -> output_string oc content)
+
+let write path content =
+  Out_channel.with_open_bin path (fun oc -> output_string oc content)
+
 let contents path = In_channel.with_open_bin path In_channel.input_all
 let perm path = (Unix.stat path).Unix.st_perm land 0o777
 let inode path = (Unix.stat path).Unix.st_ino
@@ -103,15 +106,18 @@ let invoke ?(host = Host.unix) ?cancelled ?max_bytes source args =
   run ~host ?cancelled (probe ?max_bytes source) args
 
 let outside =
-  "destination is outside the artifact directory. --out writes only inside it, so an export \
-   can never replace a project file; pass a bare filename or a path under that directory."
+  "destination is outside the artifact directory. --out writes only inside it, so an \
+   export can never replace a project file; pass a bare filename or a path under that \
+   directory."
 
 let forbidden =
   "destination is inside a forbidden root, which keeps exports out of application data; \
    choose another path inside the artifact directory."
 
 let unresolved = "destination path could not be resolved."
-let no_parent = "parent directory does not exist; create it or pass a bare filename to --out."
+
+let no_parent =
+  "parent directory does not exist; create it or pass a bare filename to --out."
 
 let reserved =
   "destination is a content-addressed artifact that an earlier receipt describes; choose \
@@ -125,17 +131,19 @@ let is_directory = "destination names a directory; name a file inside it."
 let nonregular = "destination exists and is not a regular file; choose another name."
 
 let conflict =
-  "content-addressed name collision: a different file already holds this name; inspect the \
-   artifact directory."
+  "content-addressed name collision: a different file already holds this name; inspect \
+   the artifact directory."
 
 let no_space = "filesystem has no space for the artifact."
 let generic = "Artifact delivery failed; optional detail omitted."
 let preparation = "Artifact directory preparation was cancelled."
 
 let written dest dir cause =
-  "Artifact delivery failed for \"" ^ dest ^ "\" (artifact directory \"" ^ dir ^ "\"): " ^ cause
+  "Artifact delivery failed for \"" ^ dest ^ "\" (artifact directory \"" ^ dir ^ "\"): "
+  ^ cause
 
-let manifest_keys = [ "path"; "format"; "mediaType"; "bytes"; "sha256"; "reason"; "contains" ]
+let manifest_keys =
+  [ "path"; "format"; "mediaType"; "bytes"; "sha256"; "reason"; "contains" ]
 
 (* A receipt in field order that describes exactly the bytes read back. *)
 let receipt ?(read = contents) name (r : run_result) ~reason path bytes =
@@ -220,7 +228,8 @@ let explicit_unix () =
       Unix.chmod same 0o640;
       Unix.symlink (hex ^ "-target") (dir // "nice");
       List.iter
-        (fun (target, dest) -> failed_at ("reserved " ^ target) (export target) ~dest ~dir reserved)
+        (fun (target, dest) ->
+          failed_at ("reserved " ^ target) (export target) ~dest ~dir reserved)
         [
           (hex ^ "-new", dir // (hex ^ "-new"));
           (hex ^ "-same", same);
@@ -242,27 +251,34 @@ let explicit_unix () =
       Unix.symlink "a\nb" (dir // "lf");
       failed_at "LF" (export "lf") ~dest:(dir ^ "/a\\nb") ~dir unprintable;
       (* Containment uses the canonical destination. *)
-      failed_at "outside" (export (root // "outside.json")) ~dest:(root // "outside.json") ~dir
-        outside;
-      failed_at "sibling" (export "../art-sibling.json") ~dest:(root // "art-sibling.json") ~dir
-        outside;
+      failed_at "outside"
+        (export (root // "outside.json"))
+        ~dest:(root // "outside.json") ~dir outside;
+      failed_at "sibling"
+        (export "../art-sibling.json")
+        ~dest:(root // "art-sibling.json") ~dir outside;
       failed_at "itself" (export ".") ~dest:dir ~dir outside;
-      failed_at "forbidden" (export "private/x.json") ~dest:(dir // "private" // "x.json") ~dir
-        forbidden;
+      failed_at "forbidden" (export "private/x.json")
+        ~dest:(dir // "private" // "x.json")
+        ~dir forbidden;
       (* Directories, directory-only names and other entries are not replaced. *)
       Unix.mkdir (dir // "sub") 0o700;
       failed_at "directory" (export "sub") ~dest:(dir // "sub") ~dir is_directory;
       failed_at "directory-only" (export "new/") ~dest:(dir // "new/") ~dir is_directory;
       Unix.mkfifo (dir // "pipe") 0o600;
       failed_at "pipe" (export "pipe") ~dest:(dir // "pipe") ~dir nonregular;
-      if (Unix.lstat (dir // "pipe")).Unix.st_kind <> Unix.S_FIFO then fail "pipe replaced";
+      if (Unix.lstat (dir // "pipe")).Unix.st_kind <> Unix.S_FIFO then
+        fail "pipe replaced";
       (* Resolution failures display the lexically normalized target. *)
       write (dir // "file") "f";
-      failed_at "file ancestor" (export "file/x") ~dest:(dir // "file" // "x") ~dir unresolved;
+      failed_at "file ancestor" (export "file/x")
+        ~dest:(dir // "file" // "x")
+        ~dir unresolved;
       Unix.symlink "loop" (dir // "loop");
       failed_at "loop" (export "loop/../x") ~dest:(dir // "x") ~dir unresolved;
-      failed_at "missing parent" (export "none/x.json") ~dest:(dir // "none" // "x.json") ~dir
-        no_parent;
+      failed_at "missing parent" (export "none/x.json")
+        ~dest:(dir // "none" // "x.json")
+        ~dir no_parent;
       (* A link inside the directory resolves before '..', so this escape names
          the sibling's file. Lexical normalization would have replaced the inside
          file instead. Both stay as they were. *)
@@ -271,11 +287,14 @@ let explicit_unix () =
       write (root // "sibling" // "keep") "outside";
       write (dir // "keep") "inside";
       Unix.symlink (root // "sibling" // "child") (dir // "escape");
-      failed_at "link escape" (export "escape/../keep") ~dest:(root // "sibling" // "keep") ~dir
-        outside;
-      if contents (root // "sibling" // "keep") <> "outside" then fail "link escape: outside changed";
+      failed_at "link escape" (export "escape/../keep")
+        ~dest:(root // "sibling" // "keep")
+        ~dir outside;
+      if contents (root // "sibling" // "keep") <> "outside" then
+        fail "link escape: outside changed";
       if contents (dir // "keep") <> "inside" then fail "link escape: inside changed";
-      if Sys.file_exists (root // "sibling" // "child" // "keep") then fail "link escape: wrote")
+      if Sys.file_exists (root // "sibling" // "child" // "keep") then
+        fail "link escape: wrote")
 
 let automatic_unix () =
   with_root (fun root ->
@@ -283,7 +302,9 @@ let automatic_unix () =
       let source = Static { directory = dir; forbidden_roots = [] } in
       value := `String (String.make 9000 'x');
       refusing := false;
-      let spill () = invoke ~max_bytes:Limits.minimum_output source [ "--json"; "item"; "show" ] in
+      let spill () =
+        invoke ~max_bytes:Limits.minimum_output source [ "--json"; "item"; "show" ]
+      in
       let first = spill () in
       let path =
         match at [ "payload"; "artifact"; "path" ] first.envelope with
@@ -311,7 +332,9 @@ let automatic_unix () =
       let r = spill () in
       refusing := false;
       (match at [ "payload"; "artifact" ] r.envelope with
-      | m when r.exit_code = 2 && at [ "error"; "code" ] r.envelope = `String "ITEM_REFUSED" -> (
+      | m
+        when r.exit_code = 2 && at [ "error"; "code" ] r.envelope = `String "ITEM_REFUSED"
+        -> (
           match at [ "path" ] m with
           | `String p when at [ "sha256" ] m = `String (sha (contents p)) -> ()
           | _ -> fail "refused spill: %s" (show r))
@@ -319,9 +342,11 @@ let automatic_unix () =
       (* Binary data are published unchanged under their digest or as a replacing
          export. *)
       let addressed = dir // (sha blob ^ "-blob.bin") in
-      receipt "binary" (invoke source [ "--json"; "item"; "save" ]) ~reason:"binary_request"
-        addressed blob;
-      receipt "binary again" (invoke source [ "--json"; "item"; "save" ])
+      receipt "binary"
+        (invoke source [ "--json"; "item"; "save" ])
+        ~reason:"binary_request" addressed blob;
+      receipt "binary again"
+        (invoke source [ "--json"; "item"; "save" ])
         ~reason:"binary_request" addressed blob;
       write (dir // "blob.out") "old";
       Unix.chmod (dir // "blob.out") 0o640;
@@ -381,13 +406,17 @@ let controlled () =
           else h.Host.kind p);
     }
   in
-  let r, _ = fixture_run out ~change:(failing_kind ~cancel:true (fun () -> raise denied)) in
+  let r, _ =
+    fixture_run out ~change:(failing_kind ~cancel:true (fun () -> raise denied))
+  in
   failed ~code:"KERNEL_CANCELLED" "failure while cancelled" r preparation;
   let r, _ = fixture_run out ~change:(failing_kind (fun () -> raise denied)) in
-  failed "denied" r "Artifact directory \"/art\" could not be accessed; the OS denied permission.";
+  failed "denied" r
+    "Artifact directory \"/art\" could not be accessed; the OS denied permission.";
   (* An explicit policy refusal keeps its cause. *)
   let r, _ = fixture_run out ~change:(failing_kind ~cancel:true (fun () -> Host.File)) in
-  failed "file while cancelled" r "Artifact directory \"/art\" is a file, not a directory.";
+  failed "file while cancelled" r
+    "Artifact directory \"/art\" is a file, not a directory.";
   (* After preparation, cancellation before hashing or publishing is a generic
      output failure. *)
   let stop_on_kind n stop (h : Host.t) =
@@ -403,7 +432,8 @@ let controlled () =
   in
   let r, f = fixture_run out ~change:(stop_on_kind 1) in
   failed "before hashing" r generic;
-  if List.mem "canonical /art/x.json" (Testing.calls f) then fail "before hashing: resolved";
+  if List.mem "canonical /art/x.json" (Testing.calls f) then
+    fail "before hashing: resolved";
   let r, f = fixture_run out ~change:(stop_on_kind 2) in
   failed "before publication" r generic;
   if not (List.mem "canonical /art/x.json" (Testing.calls f)) then
@@ -428,8 +458,8 @@ let controlled () =
              h.Host.publish ~replace p s;
              stop := true))
   in
-  receipt ~read:(in_memory f) "write while cancelled" r ~reason:"explicit_out" "/art/x.json"
-    "null\n";
+  receipt ~read:(in_memory f) "write while cancelled" r ~reason:"explicit_out"
+    "/art/x.json" "null\n";
   (* Only an explicit export replaces. *)
   let modes = ref [] in
   let record =
@@ -461,12 +491,15 @@ let controlled () =
       ~fixture:(fun () -> Testing.fixture ~files:[ ("/f", "x") ] ())
       ~source:(Static { directory = "/f/art"; forbidden_roots = [] })
   in
-  failed "file ancestor" r "Artifact directory \"/f/art\" has an ancestor that is not a directory.";
+  failed "file ancestor" r
+    "Artifact directory \"/f/art\" has an ancestor that is not a directory.";
   let r, f =
-    fixture_run out ~fixture:(fun () -> Testing.fixture ())
+    fixture_run out
+      ~fixture:(fun () -> Testing.fixture ())
       ~source:(Static { directory = "/art/"; forbidden_roots = [ "/art" ] })
   in
-  failed "forbidden directory" r "Artifact directory \"/art/\" is inside a forbidden root.";
+  failed "forbidden directory" r
+    "Artifact directory \"/art/\" is inside a forbidden root.";
   if List.mem "ensure /art" (Testing.calls f) then fail "forbidden directory: created";
   let r, _ =
     fixture_run out ~change:(fun _ h ->
@@ -477,7 +510,8 @@ let controlled () =
         })
   in
   failed "forbidden root" r
-    "Artifact directory \"/art\" could not be checked; a forbidden root could not be resolved."
+    "Artifact directory \"/art\" could not be checked; a forbidden root could not be \
+     resolved."
 
 (* The fixture host follows the documented contract, and delivery reports the
    matching causes. *)
@@ -497,8 +531,10 @@ let fixture_host () =
     ];
   expect_error ~arg:"/d/file/." "file ancestor" Unix.ENOTDIR (fun () ->
       h.Host.canonical "/d/file/x");
-  expect_error "replace directory" Unix.EISDIR (fun () -> h.Host.publish ~replace:true "/d/sub" "y");
-  expect_error "directory-only" Unix.EISDIR (fun () -> h.Host.publish ~replace:true "/d/new/" "y");
+  expect_error "replace directory" Unix.EISDIR (fun () ->
+      h.Host.publish ~replace:true "/d/sub" "y");
+  expect_error "directory-only" Unix.EISDIR (fun () ->
+      h.Host.publish ~replace:true "/d/new/" "y");
   expect_error ~arg:"/d/none" "missing parent" Unix.ENOENT (fun () ->
       h.Host.publish ~replace:true "/d/none/x" "y");
   expect_error ~arg:"/d/file" "file parent" Unix.ENOTDIR (fun () ->
@@ -510,7 +546,9 @@ let fixture_host () =
   if Testing.files f <> [ ("/d/file", "y") ] then fail "fixture files";
   value := `Null;
   refusing := false;
-  let fixture () = Testing.fixture ~files:[ ("/art/file", "f") ] ~directories:[ "/art/sub" ] () in
+  let fixture () =
+    Testing.fixture ~files:[ ("/art/file", "f") ] ~directories:[ "/art/sub" ] ()
+  in
   List.iter
     (fun (target, dest, cause) ->
       let r, f = fixture_run ~fixture [ "--out=" ^ target ] in
@@ -523,7 +561,8 @@ let fixture_host () =
       ("none/x", "/art/none/x", no_parent);
     ];
   let r, f = fixture_run ~fixture [ "--out=file" ] in
-  receipt ~read:(in_memory f) "fixture replacement" r ~reason:"explicit_out" "/art/file" "null\n";
+  receipt ~read:(in_memory f) "fixture replacement" r ~reason:"explicit_out" "/art/file"
+    "null\n";
   (* A directory at a content-addressed name is a collision. *)
   value := `String (String.make 9000 'x');
   let spill fixture = fixture_run ~fixture ~max_bytes:Limits.minimum_output [] in
@@ -576,7 +615,9 @@ let unavailable () =
   (* Explicit and binary requests need storage. *)
   refusing := false;
   value := `Null;
-  let missing = "Artifact policy is unavailable because the command did not reach policy collection." in
+  let missing =
+    "Artifact policy is unavailable because the command did not reach policy collection."
+  in
   failed "explicit" (fst (spill ~args:[ "--out=x.json" ] Unavailable)) missing;
   failed "binary" (fst (spill ~item:"save" Unavailable)) missing;
   (* A failed resolver is a distinct failure, secondary after a command error. *)
@@ -590,7 +631,11 @@ let unavailable () =
     r.exit_code <> 2
     || at [ "error"; "code" ] r.envelope <> `String "ITEM_REFUSED"
     || at [ "error"; "secondary" ] r.envelope
-       <> `List [ `Assoc [ ("code", `String "KERNEL_OUTPUT"); ("message", `String collection) ] ]
+       <> `List
+            [
+              `Assoc
+                [ ("code", `String "KERNEL_OUTPUT"); ("message", `String collection) ];
+            ]
   then fail "broken resolver after refusal: %s" (show r)
 
 (* A command error stays primary and an export failure becomes secondary. *)
@@ -623,7 +668,9 @@ let oversized_manifest () =
   let rel = String.make 34 'a' ^ emoji 1 ^ "/" ^ deep ^ "/kept" in
   let kept = "/art/" ^ rel in
   let r, f =
-    fixture_run ~fixture:(fun () -> Testing.fixture ~files:[ (kept, "old") ] ()) [ "--out=" ^ rel ]
+    fixture_run
+      ~fixture:(fun () -> Testing.fixture ~files:[ (kept, "old") ] ())
+      [ "--out=" ^ rel ]
   in
   let shortened =
     "/art/" ^ String.make 34 'a' ^ "\\ud83d\xe2\x80\xa6" ^ String.make 34 'd' ^ "/kept"

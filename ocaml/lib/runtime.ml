@@ -139,7 +139,9 @@ let cooperative () =
 
 (* Local delta. [on_spill], and [argv] for a caller that tests this entry point. *)
 let main ?on_spill ?argv cli =
-  let args = match argv with Some args -> args | None -> List.tl (Array.to_list Sys.argv) in
+  let args =
+    match argv with Some args -> args | None -> List.tl (Array.to_list Sys.argv)
+  in
   let cancelled = cooperative () in
   let r = invoke ?on_spill ~cancelled ~emit:ignore cli args in
   finish ~stdout:r.stdout ~stderr:r.stderr r.exit_code

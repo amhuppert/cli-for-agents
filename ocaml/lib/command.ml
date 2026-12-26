@@ -13,11 +13,13 @@ let ecma ~text t = { body = Ecma.value t; render = Some (fun () -> text); ecma =
 
 (* Local delta. The deferred text is the two-space
    [JSON.stringify] of the same checked value. *)
-let structural t = { body = Ecma.value t; render = Some (fun () -> Ecma.indented t); ecma = Some t }
+let structural t =
+  { body = Ecma.value t; render = Some (fun () -> Ecma.indented t); ecma = Some t }
 
 type binary = { basename : string; mime : string; bytes : string }
 type meta = { authored : Guidance.t option; outcome : outcome option }
 type success = { data : data; binary : binary option; meta : meta; issues : issue list }
+
 (* Local delta. [paired] selects the details-first error layout. Only
    [paired_refusal] sets it. *)
 type refusal = { error : error; meta : meta; extra : data option; paired : bool }
@@ -262,7 +264,8 @@ type 'g command = Command : ('g, 'app, 'i) leaf -> 'g command
 
 (* Local delta. [failure_detail] is the most bytes of detail that a failure prints. [max_bytes]
    replaces the output budget of the CLI. *)
-let command ?(output = Bounded) ?failure_detail ?max_bytes ~context ~input ~examples doc action =
+let command ?(output = Bounded) ?failure_detail ?max_bytes ~context ~input ~examples doc
+    action =
   check (examples <> []) "A command needs at least one example.";
   List.iter (fun (_, why) -> text why) examples;
   Option.iter natural failure_detail;

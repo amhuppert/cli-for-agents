@@ -126,8 +126,12 @@ let registry () =
       [ "group"; "go"; "1"; "--body=x"; "--body-file=-" ];
     ];
   assert (not !loaded);
-  let export = exercise ~host:(Testing.host (Testing.fixture ())) app
-      [ "group"; "go"; "1"; "--context"; "--out=x" ] in
+  let export =
+    exercise
+      ~host:(Testing.host (Testing.fixture ()))
+      app
+      [ "group"; "go"; "1"; "--context"; "--out=x" ]
+  in
   assert (export.exit_code = 0);
   let bad = Cli_for_agents.run app [ "unknown"; "--json" ] in
   assert (bad.exit_code = 2 && bad.stderr = "" && contains bad.stdout "KERNEL_USAGE");
@@ -550,8 +554,7 @@ let artifacts () =
   assert (
     field a "reason" = `String "diagnostics_exceeded"
     && contains t.stderr "showing the first 4 of 5 lines"
-    && contains t.stderr "issue:"
-    && contains bytes "issues")
+    && contains t.stderr "issue:" && contains bytes "issues")
 
 let references () =
   let f =

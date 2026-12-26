@@ -89,7 +89,7 @@ let suggest unknown names =
 let echo word =
   let b = Buffer.create 64 in
   let rec add i count =
-    if i < String.length word then
+    if i < String.length word then (
       if count = 32 then Buffer.add_string b "\u{2026}"
       else
         let d = String.get_utf_8_uchar word i in
@@ -99,7 +99,7 @@ let echo word =
         | u when u < 0x20 || (u >= 0x7f && u < 0xa0) || u = 0x2028 || u = 0x2029 ->
             Printf.bprintf b "\\u%04x" u
         | _ -> Buffer.add_substring b word i n);
-        add (i + n) (count + 1)
+        add (i + n) (count + 1))
   in
   add 0 0;
   "\"" ^ Buffer.contents b ^ "\""
@@ -215,7 +215,8 @@ let select ?(json_export = false) (m : model) raw =
   let out = first raw.flags "out" in
   let artifact_level = Option.fold ~none:false ~some:(fun l -> l.artifact) level in
   if out <> None && m.output = Bounded && (not artifact_level) && not json_export then
-    reject ~path:[ Key "out" ] (bounded m.out_refusal "--out needs --json here. See --help.");
+    reject ~path:[ Key "out" ]
+      (bounded m.out_refusal "--out needs --json here. See --help.");
   if List.length (List.filter (fun (_, _, p) -> p = "-") !files) > 1 then
     reject "Multiple stdin consumers are forbidden.";
   {
@@ -285,7 +286,8 @@ let walk g tokens =
             | Some f -> f
             | None ->
                 let help =
-                  String.concat " " (List.filter (( <> ) "") [ g.program; path; "--help" ])
+                  String.concat " "
+                    (List.filter (( <> ) "") [ g.program; path; "--help" ])
                 in
                 reject
                   ("Flag --" ^ key ^ " is not accepted here."
@@ -345,8 +347,8 @@ let walk g tokens =
   in
   let help = flag "help" and version = flag "version" in
   let format = if flag "json" then Json else Text in
-  if (help && (version || offline <> None)) || (version && offline = Some Exit_codes)
-  then reject "Conflicting offline routes.";
+  if (help && (version || offline <> None)) || (version && offline = Some Exit_codes) then
+    reject "Conflicting offline routes.";
   let raw = { positionals; flags; pass } in
   if help || tokens = [] then Answer (Help path, format, raw)
   else if version then Answer (Version_info, format, raw)
@@ -364,8 +366,7 @@ let resolve ?(json_export = fun _ -> false) router tokens =
     Option.map
       (function
         | Hub -> Branch
-        | Leaf (node, m) ->
-            Endpoint ((node, m), List.map fact m.flags, m.passthrough))
+        | Leaf (node, m) -> Endpoint ((node, m), List.map fact m.flags, m.passthrough))
       (router.lookup p)
   in
   let g =

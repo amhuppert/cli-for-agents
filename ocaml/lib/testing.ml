@@ -71,7 +71,8 @@ let fixture ?(files = []) ?(directories = []) ?(stdin = "") () =
   let publish ~replace p content =
     log "write" p;
     let parent = Filename.dirname p in
-    if String.ends_with ~suffix:"/" p then raise (Unix.Unix_error (Unix.EISDIR, "open", p));
+    if String.ends_with ~suffix:"/" p then
+      raise (Unix.Unix_error (Unix.EISDIR, "open", p));
     (match kind parent with
     | Host.Directory -> ()
     | Missing -> raise (Unix.Unix_error (Unix.ENOENT, "stat", parent))

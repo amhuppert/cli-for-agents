@@ -25,8 +25,10 @@ let pairs =
 
 let cli ?(max_bytes = Limits.minimum_output) directory =
   create ~name:"probe" ~version:"3" ~globals:(Input.pure ())
-    ~groups:[ doc "step" "Steps." ] ~doctor:[ "step"; "pairs" ]
-    ~artifacts:{ directory; forbidden_roots = [] } ~max_bytes [ pairs ]
+    ~groups:[ doc "step" "Steps." ]
+    ~doctor:[ "step"; "pairs" ]
+    ~artifacts:{ directory; forbidden_roots = [] }
+    ~max_bytes [ pairs ]
 
 (* Spill notification. One handler behind each output declaration, with levels that
    are and are not artifact-eligible, plus a mutation whose twin previews a large
@@ -50,10 +52,13 @@ let fill _ () (size, kind) =
   match kind with
   | Data -> ok (json (`String text))
   | Refuse ->
-      Error (refuse (error ~details:(`Assoc [ ("text", `String text) ]) probe_failed "Refused."))
+      Error
+        (refuse
+           (error ~details:(`Assoc [ ("text", `String text) ]) probe_failed "Refused."))
   | Blob ->
       binary ~basename:"probe.bin" ~media_type:"application/octet-stream"
-        ~summary:(json (`String text)) "bytes"
+        ~summary:(json (`String text))
+        "bytes"
 
 let filler ?output path =
   command ?output ~context:none ~input:fill_input
@@ -78,27 +83,40 @@ let apply =
     (doc "step apply" "Apply.")
     (mutation ~check:"step check" p
        ~prepare:
-         (lazy (fun _ () () () -> Ok (prepared ~preview:(`String (String.make 9000 'x')) ())))
+         (lazy
+           (fun _ () () () -> Ok (prepared ~preview:(`String (String.make 9000 'x')) ())))
        ~commit:
-         (lazy (fun _ () () ~hash:_ () -> Applied (recovery ("probe", "1") [], ok (json `Null)))))
+         (lazy
+           (fun _ () () ~hash:_ () ->
+             Applied (recovery ("probe", "1") [], ok (json `Null)))))
 
 let spill_cli ?(max_bytes = Limits.minimum_output) directory =
   create ~name:"probe" ~version:"3" ~globals:(Input.pure ())
-    ~groups:[ doc "step" "Steps." ] ~doctor:[ "step"; "fill" ] ~errors:[ probe_failed ]
-    ~artifacts:{ directory; forbidden_roots = [] } ~max_bytes
-    [ filler "step fill"; filler ~output:Artifact "step dump"; filler ~output:Binary "step blob"; apply ]
+    ~groups:[ doc "step" "Steps." ]
+    ~doctor:[ "step"; "fill" ] ~errors:[ probe_failed ]
+    ~artifacts:{ directory; forbidden_roots = [] }
+    ~max_bytes
+    [
+      filler "step fill";
+      filler ~output:Artifact "step dump";
+      filler ~output:Binary "step blob";
+      apply;
+    ]
 
 (* A required global that only the environment supplies. *)
 let keyed directory =
   let globals = Input.(required (flag ~env:"PROBE_KEY" "key" "Key." (string ()))) in
-  create ~name:"probe" ~version:"3" ~globals ~groups:[ doc "step" "Steps." ]
-    ~doctor:[ "step"; "key" ] ~artifacts:{ directory; forbidden_roots = [] }
+  create ~name:"probe" ~version:"3" ~globals
+    ~groups:[ doc "step" "Steps." ]
+    ~doctor:[ "step"; "key" ]
+    ~artifacts:{ directory; forbidden_roots = [] }
     ~max_bytes:Limits.minimum_output
     [
       command ~context:none ~input:(Input.pure ())
         ~examples:[ ([], "Measure the key.") ]
         (doc "step key" "Measure the key.")
-        (read (lazy (fun request () () -> ok (json (`Int (String.length request.globals))))));
+        (read
+           (lazy (fun request () () -> ok (json (`Int (String.length request.globals))))));
     ]
 
 let show (s : Spill.t) =
@@ -235,7 +253,8 @@ let () =
   Fun.protect
     ~finally:(fun () ->
       Unix.close stdin;
-      Array.iter (fun name -> Sys.remove (Filename.concat directory name))
+      Array.iter
+        (fun name -> Sys.remove (Filename.concat directory name))
         (Sys.readdir directory);
       Unix.rmdir directory)
     (fun () ->
@@ -246,10 +265,13 @@ let () =
         fun code ->
           let name = String.concat " " argv in
           let r = run cli argv in
-          Option.iter (fun code -> if r.exit_code <> code then fail "%s: exit %d" name r.exit_code) code;
+          Option.iter
+            (fun code -> if r.exit_code <> code then fail "%s: exit %d" name r.exit_code)
+            code;
           expect name r.exit_code o;
           if o.stdout <> r.stdout || o.stderr <> r.stderr then
-            fail "%s: streams %S %S differ from the ordinary runner" name o.stdout o.stderr
+            fail "%s: streams %S %S differ from the ordinary runner" name o.stdout
+              o.stderr
       in
       let ended =
         List.map (fun argv -> (same c argv, None)) (refused @ answered)
@@ -260,9 +282,15 @@ let () =
       let exported =
         (* name, argv with one [--out], exact saved bytes or [None] for text *)
         [
-          ("json after", [ "step"; "fill"; "--json"; "--size=1"; "--out=after.json" ], Some small);
-          ("json before", [ "--json"; "step"; "fill"; "--size=1"; "--out=before.json" ], Some small);
-          ("json true", [ "step"; "fill"; "--json=true"; "--size=1"; "--out=true.json" ], Some small);
+          ( "json after",
+            [ "step"; "fill"; "--json"; "--size=1"; "--out=after.json" ],
+            Some small );
+          ( "json before",
+            [ "--json"; "step"; "fill"; "--size=1"; "--out=before.json" ],
+            Some small );
+          ( "json true",
+            [ "step"; "fill"; "--json=true"; "--size=1"; "--out=true.json" ],
+            Some small );
           ( "json delimiter",
             [ "step"; "fill"; "--json"; "--size=1"; "--out=delimiter.json"; "--" ],
             Some small );
@@ -326,7 +354,11 @@ let () =
            show the case reached its premise *)
         [
           ("at budget", s, fill [ size edge ], "", "");
-          ("one over", s, fill [ size (edge + 1) ], line "step fill" "-" "json" (budget + 1), "stdout_budget_exceeded");
+          ( "one over",
+            s,
+            fill [ size (edge + 1) ],
+            line "step fill" "-" "json" (budget + 1),
+            "stdout_budget_exceeded" );
           ( "text success",
             s,
             [ "step"; "fill"; "--size=9000" ],
@@ -347,7 +379,11 @@ let () =
             fill [ "--size=9000" ],
             line "step fill" "-" "json" (over (fill [ "--size=9000" ])),
             "Artifact delivery failed" );
-          ("eligible level", s, fill [ "--full"; "--size=9000" ], "", "stdout_budget_exceeded");
+          ( "eligible level",
+            s,
+            fill [ "--full"; "--size=9000" ],
+            "",
+            "stdout_budget_exceeded" );
           ( "artifact default",
             s,
             [ "step"; "dump"; "--json"; "--size=9000" ],
@@ -405,10 +441,12 @@ let () =
         (fun (name, argv, o, bytes) ->
           expect name 0 o;
           if o.notes <> "" then fail "%s: unexpected spill %S" name o.notes;
-          if not (contains o.stdout "explicit_out") then fail "%s: receipt %S" name o.stdout;
+          if not (contains o.stdout "explicit_out") then
+            fail "%s: receipt %S" name o.stdout;
           let got = saved name (destination argv) in
           match bytes with
-          | Some want -> if got <> want then fail "%s: saved %S, expected %S" name got want
+          | Some want ->
+              if got <> want then fail "%s: saved %S, expected %S" name got want
           | None ->
               if not (contains got "x" && String.ends_with ~suffix:"\n" got) then
                 fail "%s: saved text %S" name got)
@@ -416,8 +454,8 @@ let () =
       expect "json override" 0 json_override;
       if saved "json override" "override.json" <> small then fail "json override bytes";
       expect "text override" 2 text_override;
-      if not (contains (text_override.stdout ^ text_override.stderr) "saves JSON data") then
-        fail "text override: %S" (text_override.stdout ^ text_override.stderr);
+      if not (contains (text_override.stdout ^ text_override.stderr) "saves JSON data")
+      then fail "text override: %S" (text_override.stdout ^ text_override.stderr);
       if Sys.file_exists (Filename.concat directory "override.txt") then
         fail "text override saved";
       expect "stdin" 0 from_stdin;
@@ -429,8 +467,7 @@ let () =
       List.iter
         (fun (name, argv, o, failure) ->
           let r = run c argv in
-          if (r.exit_code <> 0) <> failure then
-            fail "%s: ordinary exit %d" name r.exit_code;
+          if r.exit_code <> 0 <> failure then fail "%s: ordinary exit %d" name r.exit_code;
           expect name r.exit_code o;
           if o.stdout <> r.stdout || o.stderr <> r.stderr then
             fail "%s: streams %S %S differ from %S %S" name o.stdout o.stderr r.stdout
@@ -443,8 +480,9 @@ let () =
       expect "undelivered" 1 undelivered;
       expect "unread" 0 unread;
       expect "environment global" 0 environment_global;
-      if member "payload" (Yojson.Basic.from_string environment_global.stdout) |> member "data"
-         <> `Int 8
+      if
+        member "payload" (Yojson.Basic.from_string environment_global.stdout)
+        |> member "data" <> `Int 8
       then fail "environment global: %S" environment_global.stdout;
       List.iter
         (fun (name, argv, o, notes, evidence) ->
@@ -467,5 +505,6 @@ let () =
       (* The sink runs after publication and before any byte is drained. *)
       expect "stopped sink" 5 stopped;
       if stopped.stdout ^ stopped.stderr <> "" || published <> 1 then
-        fail "stopped sink: wrote %S after %d artifacts" (stopped.stdout ^ stopped.stderr)
+        fail "stopped sink: wrote %S after %d artifacts"
+          (stopped.stdout ^ stopped.stderr)
           published)

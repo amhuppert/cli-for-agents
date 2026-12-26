@@ -11,8 +11,7 @@ let contains s sub =
 
 let expect_bytes value expected =
   let got = Ecma.bytes (Ecma.encode value) in
-  if got <> expected then
-    failwith (Printf.sprintf "Expected %S, got %S" expected got)
+  if got <> expected then failwith (Printf.sprintf "Expected %S, got %S" expected got)
 
 let expect_refused value =
   match Ecma.encode value with
@@ -45,8 +44,8 @@ let scalars () =
       (`String "\"\\/\b\012\n\r\t", {|"\"\\/\b\f\n\r\t"|});
       (`String "\x00\x01\x0b\x1f\x7f", {|"\u0000\u0001\u000b\u001f|} ^ del ^ {|"|});
       (* C1 controls and the line and paragraph separators stay literal. *)
-      (`String "\xc2\x80\xc2\x85\xc2\x9f\xe2\x80\xa8\xe2\x80\xa9",
-       "\"\xc2\x80\xc2\x85\xc2\x9f\xe2\x80\xa8\xe2\x80\xa9\"");
+      ( `String "\xc2\x80\xc2\x85\xc2\x9f\xe2\x80\xa8\xe2\x80\xa9",
+        "\"\xc2\x80\xc2\x85\xc2\x9f\xe2\x80\xa8\xe2\x80\xa9\"" );
       (`String "\xed\x9f\xbf\xee\x80\x80", "\"\xed\x9f\xbf\xee\x80\x80\"");
       (`String "\xf0\x9f\x98\x80\xf4\x8f\xbf\xbf", "\"\xf0\x9f\x98\x80\xf4\x8f\xbf\xbf\"");
       (`String lone, {|"\ud800"|});
@@ -74,7 +73,9 @@ let keys () =
   expect_bytes
     (`List [ `Int 1; `List [ `Float 2.5 ]; `Assoc [ ("x", `Null) ] ])
     {|[1,[2.5],{"x":null}]|};
-  expect_bytes (`Assoc [ ("a", `Null); ("\xed\xb0\x80", `Null) ]) {|{"a":null,"\udc00":null}|}
+  expect_bytes
+    (`Assoc [ ("a", `Null); ("\xed\xb0\x80", `Null) ])
+    {|{"a":null,"\udc00":null}|}
 
 let invalid () =
   let strings =
@@ -171,11 +172,11 @@ let probe max_bytes =
   in
   create ~name:"probe" ~version:"1" ~globals:unit ~on_conflict:ignore
     ~groups:[ doc "value" "Checked values."; doc "plain" "Ordinary values." ]
-    ~doctor:[ "plain"; "show" ] ~artifacts ~max_bytes [ show; save; structured; dump; ordinary ]
+    ~doctor:[ "plain"; "show" ] ~artifacts ~max_bytes
+    [ show; save; structured; dump; ordinary ]
 
 let large = probe 65536
 let small = probe Limits.minimum_output
-
 let invoke ?(cli = large) fixture args = run ~host:(Testing.host fixture) cli args
 
 let inline_envelope data =
@@ -269,7 +270,9 @@ let ordinary () =
   refused (`Assoc [ ("a", `Null); ("a", `Null) ]);
   refused (`Float nan);
   (* Ordinary data keep their existing writer, including float spelling and escapes. *)
-  let value = `Assoc [ ("s", `String (del ^ "/")); ("f", `Float 1e20); ("g", `Float 2.) ] in
+  let value =
+    `Assoc [ ("s", `String (del ^ "/")); ("f", `Float 1e20); ("g", `Float 2.) ]
+  in
   plain := value;
   let r = invoke f [ "--json"; "plain"; "show" ] in
   assert (r.exit_code = 0);
@@ -284,7 +287,9 @@ let failed (r : run_result) =
     r.exit_code <> 1
     || error |> member "code" <> `String "KERNEL_OUTPUT"
     || error |> member "message" <> `String "Primary rendering failed."
-  then failwith ("Expected a primary rendering failure: " ^ String.escaped (r.stdout ^ r.stderr))
+  then
+    failwith
+      ("Expected a primary rendering failure: " ^ String.escaped (r.stdout ^ r.stderr))
 
 (* Expected text is JSON.stringify(value, null, 2) for the same JavaScript value, without
    a final LF. Compact bytes are those of [Ecma.encode]. *)
@@ -343,7 +348,8 @@ let structural () =
   assert (Ecma.bytes (Ecma.encode value) = compact);
   tree := value;
   let as_text = invoke (Testing.fixture ()) [ "value"; "tree" ] in
-  if as_text.stdout <> text ^ "\n" then failwith ("Structural text: " ^ String.escaped as_text.stdout);
+  if as_text.stdout <> text ^ "\n" then
+    failwith ("Structural text: " ^ String.escaped as_text.stdout);
   assert (as_text.exit_code = 0 && as_text.stderr = "");
   let inline = invoke (Testing.fixture ()) [ "--json"; "value"; "tree" ] in
   delivered inline;
@@ -361,15 +367,23 @@ let structural () =
     (fun (value, expected) ->
       tree := value;
       let r = invoke (Testing.fixture ()) [ "value"; "tree" ] in
-      if r.stdout <> expected ^ "\n" then failwith ("Structural scalar: " ^ String.escaped r.stdout))
-    [ (`List [], "[]"); (`Assoc [], "{}"); (`String lone, {|"\ud800"|}); (`Float 5e-324, "5e-324") ];
+      if r.stdout <> expected ^ "\n" then
+        failwith ("Structural scalar: " ^ String.escaped r.stdout))
+    [
+      (`List [], "[]");
+      (`Assoc [], "{}");
+      (`String lone, {|"\ud800"|});
+      (`Float 5e-324, "5e-324");
+    ];
   (* A binary summary prints the same text and keeps its compact bytes in the receipt. *)
   tree := `Assoc [ ("traceEvents", `List [ `Int 1 ]) ];
   let f = Testing.fixture () in
   let r = invoke f [ "value"; "dump" ] in
   assert (r.exit_code = 0);
   let lines = String.split_on_char '\n' r.stdout in
-  if List.filteri (fun i _ -> i < 5) lines <> [ "{"; {|  "traceEvents": [|}; "    1"; "  ]"; "}" ]
+  if
+    List.filteri (fun i _ -> i < 5) lines
+    <> [ "{"; {|  "traceEvents": [|}; "    1"; "  ]"; "}" ]
   then failwith ("Structural summary: " ^ String.escaped r.stdout);
   let f = Testing.fixture () in
   let r = invoke f [ "--json"; "value"; "dump" ] in

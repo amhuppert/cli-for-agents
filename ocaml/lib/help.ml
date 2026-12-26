@@ -183,10 +183,10 @@ let payload_help cli twin (p : payload_info) =
       | Some (k, f, _) ->
           [
             Printf.sprintf
-              "Supply --file, or one of --%s and --%s-file, or --file with one of them. Text \
-               is preserved literally as field %s; maximum %d UTF-8 bytes before JSON \
-               wrapping. With --file, the file's JSON object must not carry that field, and \
-               the two together stay within the payload limit."
+              "Supply --file, or one of --%s and --%s-file, or --file with one of them. \
+               Text is preserved literally as field %s; maximum %d UTF-8 bytes before \
+               JSON wrapping. With --file, the file's JSON object must not carry that \
+               field, and the two together stay within the payload limit."
               k k
               (compact (str f))
               p.max_bytes;

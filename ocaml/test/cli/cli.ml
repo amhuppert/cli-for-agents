@@ -11,7 +11,8 @@ let read_logs request () (filter, next) =
   if next then ok (json (page ~total:2 [ `String (filter ^ " 2") ]))
   else
     let more = request.read [ "log"; "read"; "--filter=" ^ filter; "--next" ] in
-    ok ~guidance:(Guidance.hint more "Continue")
+    ok
+      ~guidance:(Guidance.hint more "Continue")
       (json (page ~total:2 ~more [ `String (filter ^ " 1") ]))
 
 let logs =
@@ -20,19 +21,27 @@ let logs =
       Guidance.reminder ~id ~commands:[ "log read" ] ~priority (fun () -> Some text)
     in
     Guidance.evaluate ~command:report.command_path ~on_fire:ignore
-      [ reminder "info" 1 "Check info"; reminder "warnings" 2 "Check warnings";
-        reminder "errors" 3 "Check errors" ] ()
+      [
+        reminder "info" 1 "Check info";
+        reminder "warnings" 2 "Check warnings";
+        reminder "errors" 3 "Check errors";
+      ]
+      ()
   in
-  command ~context:(context ~guidance (fun _ -> Ok ())) ~input ~output:Artifact
+  command
+    ~context:(context ~guidance (fun _ -> Ok ()))
+    ~input ~output:Artifact
     ~examples:[ ([], "Read the first match.") ]
-    (doc "log read" "Read matching logs.") (read (lazy read_logs))
+    (doc "log read" "Read matching logs.")
+    (read (lazy read_logs))
 
 let exercise directory =
   let cli =
     create ~name:"probe" ~version:"1" ~globals:(Input.pure ()) ~on_conflict:ignore
-      ~groups:[ doc "log" "Inspect logs." ] ~doctor:[ "log"; "read" ]
-      ~artifacts:{ directory; forbidden_roots = [] } ~max_bytes:Limits.minimum_output
-      [ logs ]
+      ~groups:[ doc "log" "Inspect logs." ]
+      ~doctor:[ "log"; "read" ]
+      ~artifacts:{ directory; forbidden_roots = [] }
+      ~max_bytes:Limits.minimum_output [ logs ]
   in
   let path =
     help_node cli "log" |> member "children" |> index 0 |> member "path" |> to_string
@@ -60,7 +69,8 @@ let exercise directory =
   assert (member "reveal" omission = invocation_json next);
   let hint = "Continue: " ^ render_invocation ~executable:"probe" next in
   assert (member "hint" first = `String hint);
-  assert (member "reminders" first = `List [ `String "Check errors"; `String "Check warnings" ]);
+  assert (
+    member "reminders" first = `List [ `String "Check errors"; `String "Check warnings" ]);
   let saved = invoke (argv next @ [ "--out=page.json" ]) in
   let artifact = saved |> member "payload" |> member "artifact" in
   assert (member "reason" artifact = `String "explicit_out");

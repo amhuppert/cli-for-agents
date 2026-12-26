@@ -48,7 +48,8 @@ let probe ?(directory = "/artifacts") ~policy () =
          (lazy
            (fun _ () () ->
              binary ~basename:"blob.bin" ~media_type:"application/octet-stream"
-               ~summary:(data ~text:(fun () -> "  Saved blob.") (fun () -> `String "blob") ())
+               ~summary:
+                 (data ~text:(fun () -> "  Saved blob.") (fun () -> `String "blob") ())
                blob)))
   and lookup =
     command ~output:Artifact
@@ -89,7 +90,9 @@ let invoke ?(cli = saving) args =
 let manifest (r : run_result) = member "artifact" (member "payload" r.envelope)
 let artifact_line r = "artifact: " ^ compact (manifest r)
 let reason r = member "reason" (manifest r)
-let writes f = List.length (List.filter (String.starts_with ~prefix:"write ") (Testing.calls f))
+
+let writes f =
+  List.length (List.filter (String.starts_with ~prefix:"write ") (Testing.calls f))
 
 let expect name (r : run_result) ~exit ~stdout ~stderr =
   if r.exit_code <> exit || r.stdout <> stdout || r.stderr <> stderr then
@@ -102,7 +105,10 @@ let respond ?hint ?(issues = []) primary =
   reply :=
     fun request ->
       ok
-        ?guidance:(Option.map (fun action -> Guidance.hint (request.read [ "sample" ]) action) hint)
+        ?guidance:
+          (Option.map
+             (fun action -> Guidance.hint (request.read [ "sample" ]) action)
+             hint)
         ~issues
         (data ~text:(fun () -> primary) (fun () -> `Null) ())
 
@@ -110,16 +116,18 @@ let as_text = "the complete response is saved as text in the artifact"
 let as_json = "the complete response is saved as JSON in the artifact"
 
 let showing ?(cut = false) ~last kept total omitted saved =
-  Printf.sprintf "notice: partial output: showing the %s %d of %d lines%s (%d bytes omitted); %s."
+  Printf.sprintf
+    "notice: partial output: showing the %s %d of %d lines%s (%d bytes omitted); %s."
     (if last then "last" else "first")
     kept total
-    (if cut then Printf.sprintf ", the %s one cut" (if last then "first" else "last") else "")
+    (if cut then Printf.sprintf ", the %s one cut" (if last then "first" else "last")
+     else "")
     omitted saved
 
 let pointer ?(saved = "text") n =
   Printf.sprintf
-    "notice: inline text output of %d bytes exceeds the %d-byte budget; full response saved as \
-     %s in the artifact."
+    "notice: inline text output of %d bytes exceeds the %d-byte budget; full response \
+     saved as %s in the artifact."
     n budget saved
 
 (* A successful compact envelope: issues in place, then the receipt, then any hint. *)
@@ -144,8 +152,11 @@ let excerpts () =
   let widest = showing ~cut:true ~last:false 1500 1500 rows_bytes as_text in
   let k = (budget - size [ widest; widest; art; hint ]) / 9 in
   let notice = showing ~last:false k 1500 (rows_bytes - (9 * k)) as_text in
-  expect "head" r ~exit:0 ~stdout:(lines ((notice :: take k rows) @ [ notice; art; hint ])) ~stderr:"";
-  expect_envelope "head" r (spilled ~hint:{|,"hint":"Show: probe sample"|} r (rows_bytes + 25));
+  expect "head" r ~exit:0
+    ~stdout:(lines ((notice :: take k rows) @ [ notice; art; hint ]))
+    ~stderr:"";
+  expect_envelope "head" r
+    (spilled ~hint:{|,"hint":"Show: probe sample"|} r (rows_bytes + 25));
   (match Testing.files f with
   | [ (_, saved) ] when saved = lines (rows @ [ hint ]) && writes f = 1 -> ()
   | _ -> fail "head: saved text");
@@ -166,13 +177,16 @@ let selection () =
   let primary = String.concat "\n" rows in
   respond primary;
   let r, f = invoke [ "sample"; "--full" ] in
-  expect "level" r ~exit:0 ~stdout:(lines [ pointer rows_bytes; artifact_line r ]) ~stderr:"";
+  expect "level" r ~exit:0
+    ~stdout:(lines [ pointer rows_bytes; artifact_line r ])
+    ~stderr:"";
   expect_envelope "level" r (spilled r rows_bytes);
   if writes f <> 1 then fail "level: writes";
   respond ~hint:"Show" primary;
   let r, _ = invoke [ "sample"; "--full" ] in
   expect "level with hint" r ~exit:0
-    ~stdout:(lines [ pointer (rows_bytes + 25); artifact_line r; "hint: Show: probe sample" ])
+    ~stdout:
+      (lines [ pointer (rows_bytes + 25); artifact_line r; "hint: Show: probe sample" ])
     ~stderr:"";
   expect_envelope "level with hint" r
     (spilled ~hint:{|,"hint":"Show: probe sample"|} r (rows_bytes + 25))
@@ -186,7 +200,9 @@ let unsaved () =
   let widest = showing ~cut:true ~last:false 1500 1500 rows_bytes nowhere in
   let k = (budget - size [ widest; widest ]) / 9 in
   let notice = showing ~last:false k 1500 (rows_bytes - (9 * k)) nowhere in
-  expect "unsaved" r ~exit:0 ~stdout:(lines ((notice :: take k rows) @ [ notice ])) ~stderr:"";
+  expect "unsaved" r ~exit:0
+    ~stdout:(lines ((notice :: take k rows) @ [ notice ]))
+    ~stderr:"";
   expect_envelope "unsaved" r
     {|{"ok":true,"effect":"read","reminders":[],"issues":[{"code":"KERNEL_OUTPUT","message":"Optional response detail omitted; no artifact available."}],"payload":{"kind":"inline","data":{"omitted":true}}}|};
   if Testing.calls f <> [] then fail "unsaved: host calls"
@@ -202,12 +218,14 @@ let pressure () =
   let listed k =
     compact
       (`List
-        (List.init k (fun i ->
-             `Assoc [ ("code", `String "warning"); ("message", `String (detail i)) ])))
+         (List.init k (fun i ->
+              `Assoc [ ("code", `String "warning"); ("message", `String (detail i)) ])))
   in
   let hinted = {|,"hint":|} ^ compact (`String (action ^ ": probe sample")) in
   let run k =
-    respond ~hint:action ~issues:(List.init k (fun i -> issue "warning" (detail i))) primary;
+    respond ~hint:action
+      ~issues:(List.init k (fun i -> issue "warning" (detail i)))
+      primary;
     let r, _ = invoke [ "sample"; "--full" ] in
     (r, size (primary :: printed k) + String.length hint + 1)
   in
@@ -220,7 +238,11 @@ let pressure () =
   expect "hint first" r ~exit:0
     ~stdout:
       (lines
-         ([ "notice: partial output: hint omitted; " ^ as_text ^ "."; pointer n; artifact_line r ]
+         ([
+            "notice: partial output: hint omitted; " ^ as_text ^ ".";
+            pointer n;
+            artifact_line r;
+          ]
          @ printed 18))
     ~stderr:"";
   expect_envelope "hint first" r (spilled ~issues:(listed 18) r n);
@@ -270,7 +292,13 @@ let cuts () =
         ~stderr:
           (lines
              (lead
-             @ [ notice; String.sub line 0 kept ^ "\u{2026}"; notice; artifact_line r; failed ]));
+             @ [
+                 notice;
+                 String.sub line 0 kept ^ "\u{2026}";
+                 notice;
+                 artifact_line r;
+                 failed;
+               ]));
       expect_envelope name r (saved_failure r);
       if reason r <> `String "diagnostics_exceeded" then fail "%s: reason" name;
       match Testing.files f with
@@ -278,7 +306,10 @@ let cuts () =
       | _ -> fail "%s: saved JSON" name)
     [
       ("2,049-byte body", String.make 2026 'x', 2044, 4);
-      ("cut before a supplementary character", String.make 2021 'a' ^ repeat 10 "\u{1F600}", 2041, 42);
+      ( "cut before a supplementary character",
+        String.make 2021 'a' ^ repeat 10 "\u{1F600}",
+        2041,
+        42 );
     ]
 
 (* An original failure keeps its head and line limit with an export, writes once and
@@ -305,7 +336,10 @@ let exports () =
     {|Artifact delivery failed for "/artifacts/none/x.json" (artifact directory "/artifacts"): parent directory does not exist; create it or pass a bare filename to --out.|}
   in
   expect "failed export" r ~exit:2 ~stdout:""
-    ~stderr:(lines (lead @ [ "details: " ^ compact details; "secondary: KERNEL_OUTPUT: " ^ why; failed ]));
+    ~stderr:
+      (lines
+         (lead
+         @ [ "details: " ^ compact details; "secondary: KERNEL_OUTPUT: " ^ why; failed ]));
   expect_envelope "failed export" r
     ({|{"ok":false,"effect":"read","reminders":[],"error":{"message":"Request failed.","why":"The request needs work.","code":"SAMPLE_USAGE","exitClass":"usage","secondary":[{"code":"KERNEL_OUTPUT","message":|}
     ^ compact (`String why)
@@ -331,7 +365,6 @@ let binary_receipt () =
 
 let separators n = repeat n "\u{2028}"
 let escaped n = repeat n "\\u2028"
-
 let quotes = String.make 900 '\''
 
 (* Escaped separators in the message, reason, reminders, instruction and an optional
@@ -345,7 +378,7 @@ let press ?outcome () =
           Some ("S" ^ separators 161));
     ];
   reply :=
-    (fun request ->
+    fun request ->
       Error
         (refuse ?outcome
            ~guidance:(Guidance.instruction ~owner:"l" ("I" ^ separators 332))
@@ -353,13 +386,15 @@ let press ?outcome () =
               ~why:("W" ^ separators 169)
               ~continuation:(request.read [ "lookup"; quotes ])
               lookup_failed
-              ("M" ^ separators 169))))
+              ("M" ^ separators 169)))
 
 (* Compact argv replaces shell quoting before any other choice, and every mandatory
    fact stays. Shell quoting stays while it fits. *)
 let references () =
   let shell =
-    "continuation: probe lookup -- '" ^ String.concat "'\\''" (List.init 901 (fun _ -> "")) ^ "'"
+    "continuation: probe lookup -- '"
+    ^ String.concat "'\\''" (List.init 901 (fun _ -> ""))
+    ^ "'"
   in
   press ();
   let json, _ = invoke [ "--json"; "lookup"; "word" ] in
@@ -378,12 +413,15 @@ let references () =
     ~stderr:
       (lines
          (head
-         @ [ argv; pointer ~saved:"JSON" (size (head @ (shell :: trail))); artifact_line r ]
+         @ [
+             argv; pointer ~saved:"JSON" (size (head @ (shell :: trail))); artifact_line r;
+           ]
          @ trail));
   let shown = member "error" r.envelope in
   if
     keys r.envelope <> [ "ok"; "effect"; "reminders"; "instruction"; "error"; "payload" ]
-    || keys shown <> [ "message"; "why"; "code"; "exitClass"; "continuation"; "secondary"; "issues" ]
+    || keys shown
+       <> [ "message"; "why"; "code"; "exitClass"; "continuation"; "secondary"; "issues" ]
     || member "continuation" shown <> member "continuation" (member "error" json.envelope)
     || member "issues" shown <> `List []
   then fail "argv: envelope %s" (compact r.envelope);
@@ -392,13 +430,13 @@ let references () =
   | _ -> fail "argv: saved JSON");
   rules := [];
   let details = `Assoc [ ("reason", `String (String.make 2026 'x')) ] in
-  reply :=
-    (fun request ->
-      Error
-        (refuse
-           (error ~details
-              ~continuation:(request.read [ "lookup"; quotes ])
-              lookup_failed "Lookup failed.")));
+  (reply :=
+     fun request ->
+       Error
+         (refuse
+            (error ~details
+               ~continuation:(request.read [ "lookup"; quotes ])
+               lookup_failed "Lookup failed.")));
   let r, _ = invoke [ "lookup"; "word" ] in
   let line = "details: " ^ compact details in
   let notice = showing ~cut:true ~last:false 1 1 4 as_json in
@@ -416,7 +454,6 @@ let references () =
            "outcome: failed; exit: failed; code: LOOKUP_FAILED; effect: read";
          ])
 
-
 let contains s sub =
   let n = String.length sub in
   let rec at i = i + n <= String.length s && (String.sub s i n = sub || at (i + 1)) in
@@ -429,22 +466,26 @@ let deep n = repeat n ("/" ^ String.make 99 'd')
    JSON goes to the text channel. Each publishes once. *)
 let last_choices () =
   press ();
-  let r, f = invoke ~cli:(probe ~directory:(deep 11) ~policy:true ()) [ "lookup"; "word" ] in
+  let r, f =
+    invoke ~cli:(probe ~directory:(deep 11) ~policy:true ()) [ "lookup"; "word" ]
+  in
   let shown = member "error" r.envelope in
   let printed = String.split_on_char '\n' r.stderr in
   if
     r.exit_code <> 1 || r.stdout <> ""
     || member "message" shown <> `String "Primary diagnostic detail omitted."
     || List.mem "issues" (keys shown)
-    || not (List.mem "error: LOOKUP_FAILED: Primary diagnostic detail omitted." printed)
-    || not
-         (List.mem
-            ("notice: partial output: error message omitted; " ^ as_json ^ ".")
-            printed)
+    || (not (List.mem "error: LOOKUP_FAILED: Primary diagnostic detail omitted." printed))
+    || (not
+          (List.mem
+             ("notice: partial output: error message omitted; " ^ as_json ^ ".")
+             printed))
     || writes f <> 1
   then fail "last text choice: %s" (show r);
   press ~outcome:(outcome ("S" ^ separators 79)) ();
-  let r, f = invoke ~cli:(probe ~directory:(deep 16) ~policy:true ()) [ "lookup"; "word" ] in
+  let r, f =
+    invoke ~cli:(probe ~directory:(deep 16) ~policy:true ()) [ "lookup"; "word" ]
+  in
   if
     r.exit_code <> 1 || r.stdout <> ""
     || r.stderr <> compact r.envelope ^ "\n"
@@ -487,8 +528,8 @@ let collapsed () =
     Guidance.steering ~id:"rule" ~commands:[ "lookup" ] (fun () ->
         Some (Guidance.instruction ~owner:"rule" "Second."))
     :: List.init 3 (fun i ->
-        Guidance.steering ~id:(Printf.sprintf "stale-%d" i) ~commands:[ "lookup" ] (fun () ->
-            Some (Guidance.hint stale "Look elsewhere")));
+        Guidance.steering ~id:(Printf.sprintf "stale-%d" i) ~commands:[ "lookup" ]
+          (fun () -> Some (Guidance.hint stale "Look elsewhere")));
   let attempt issues =
     (reply :=
        fun _ ->
@@ -539,7 +580,9 @@ let tail_cut () =
   let art = artifact_line r in
   let total = String.length line + 1 in
   let widest = showing ~cut:true ~last:true 1 1 total as_text in
-  let room = budget - size [ widest; widest; art; verdict ] - 1 - String.length "\u{2026}" in
+  let room =
+    budget - size [ widest; widest; art; verdict ] - 1 - String.length "\u{2026}"
+  in
   if room mod 4 = 0 then fail "tail cut: the room ends on a scalar boundary";
   let kept = room / 4 * 4 in
   let notice = showing ~cut:true ~last:true 1 1 (total - kept - 1) as_text in
@@ -563,7 +606,9 @@ let delivery_error () =
     ^ compact (`String missing_parent)
     ^ {|,"code":"KERNEL_OUTPUT","exitClass":"failed","issues":[{"code":"KERNEL_OUTPUT","message":"Optional response detail omitted; no artifact available."}],"secondary":[]}}|}
   in
-  let head = [ "error: KERNEL_OUTPUT: Artifact delivery failed."; "why: " ^ missing_parent ] in
+  let head =
+    [ "error: KERNEL_OUTPUT: Artifact delivery failed."; "why: " ^ missing_parent ]
+  in
   let verdict = "outcome: failed; exit: failed; code: KERNEL_OUTPUT; effect: read" in
   respond "Done.";
   let r, _ = invoke [ "sample"; "--out=none/x.json" ] in
@@ -571,8 +616,11 @@ let delivery_error () =
     ~stderr:
       (lines
          (head
-         @ [ "issue: KERNEL_OUTPUT: Optional response detail omitted; no artifact available."; verdict ]
-         ));
+         @ [
+             "issue: KERNEL_OUTPUT: Optional response detail omitted; no artifact \
+              available.";
+             verdict;
+           ]));
   expect_envelope "delivery error" r expected;
   respond ~hint:"Show" "Done.";
   let r, _ = invoke [ "sample"; "--out=none/x.json" ] in
@@ -580,8 +628,11 @@ let delivery_error () =
     ~stderr:
       (lines
          (head
-         @ [ "notice: partial output: hint omitted; the complete response could not be saved."; verdict ]
-         ));
+         @ [
+             "notice: partial output: hint omitted; the complete response could not be \
+              saved.";
+             verdict;
+           ]));
   expect_envelope "delivery error without its hint" r expected
 
 (* A command's failure detail allowance replaces the four-line and 2,048-byte body
@@ -598,12 +649,17 @@ let failure_allowance () =
            (fun _ () () ->
              Error
                (refuse
-                  ~data:(data ~text:(fun () -> String.concat "\n" !shown) (fun () -> `Null) ())
+                  ~data:
+                    (data
+                       ~text:(fun () -> String.concat "\n" !shown)
+                       (fun () -> `Null)
+                       ())
                   (error lookup_failed "Lookup failed.")))))
   in
   let cli =
     create ~name:"probe" ~version:"1" ~globals:(Input.pure ()) ~errors:[ lookup_failed ]
-      ~doctor:[ "detailed" ] ~artifacts:{ directory = "/artifacts"; forbidden_roots = [] }
+      ~doctor:[ "detailed" ]
+      ~artifacts:{ directory = "/artifacts"; forbidden_roots = [] }
       ~max_bytes:budget ~on_conflict:ignore
       [ failing "detailed" ~failure_detail:2500 (); failing "plain" () ]
   in
@@ -615,10 +671,13 @@ let failure_allowance () =
   let verdict = "outcome: failed; exit: failed; code: LOOKUP_FAILED; effect: read" in
   shown := take 20 body;
   let r, f = invoke [ "detailed" ] in
-  expect "within the allowance" r ~exit:1 ~stdout:"" ~stderr:(lines (lead @ !shown @ [ verdict ]));
+  expect "within the allowance" r ~exit:1 ~stdout:""
+    ~stderr:(lines (lead @ !shown @ [ verdict ]));
   if writes f <> 0 then fail "within the allowance: saved";
   let r, f = invoke [ "plain" ] in
-  if writes f <> 1 || not (contains r.stderr (showing ~last:false 4 20 (size (drop 4 !shown)) as_json))
+  if
+    writes f <> 1
+    || not (contains r.stderr (showing ~last:false 4 20 (size (drop 4 !shown)) as_json))
   then fail "without an allowance: %s" (show r);
   shown := body;
   let r, f = invoke [ "detailed" ] in
@@ -626,7 +685,8 @@ let failure_allowance () =
   let kept = fitting 0 in
   let notice = showing ~last:false kept 60 (size (drop kept body)) as_json in
   expect "beyond the allowance" r ~exit:1 ~stdout:""
-    ~stderr:(lines (lead @ [ notice ] @ take kept body @ [ notice; artifact_line r; verdict ]));
+    ~stderr:
+      (lines (lead @ [ notice ] @ take kept body @ [ notice; artifact_line r; verdict ]));
   if writes f <> 1 then fail "beyond the allowance: saved %d" (writes f)
 
 let () =

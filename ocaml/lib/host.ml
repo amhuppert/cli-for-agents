@@ -235,14 +235,14 @@ let commit ~replace ~preserve path content =
     Unix.fchmod d mode;
     Unix.fsync d;
     close ();
-    if replace then (
-      Unix.rename tmp path;
-      staged := false)
-    else (
-      match Unix.link tmp path with
-      | () -> ()
-      | exception Unix.Unix_error (Unix.EEXIST, _, _) ->
-          if not (identical path content) then raise Collision);
+    (if replace then (
+       Unix.rename tmp path;
+       staged := false)
+     else
+       match Unix.link tmp path with
+       | () -> ()
+       | exception Unix.Unix_error (Unix.EEXIST, _, _) ->
+           if not (identical path content) then raise Collision);
     sync_directory dir
   with
   | () -> cleanup ()

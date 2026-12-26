@@ -165,7 +165,11 @@ let assemble (cli : _ Registry.cli) emit (completed : Execution.completed) fallb
         let original = Option.is_some err in
         let domain = if original then e.details else None in
         ( Some
-            { e with details = Some (obj (opt "domain" Fun.id domain @ [ ("conflict", conflict) ])) },
+            {
+              e with
+              details =
+                Some (obj (opt "domain" Fun.id domain @ [ ("conflict", conflict) ]));
+            },
           original && domain = None )
     | _ -> (error, false)
   in
@@ -223,7 +227,8 @@ let error_json r (e : error) =
       ( "secondary",
         `List
           (List.map
-             (fun ((k : error_kind), msg) -> obj [ ("code", str k.code); ("message", str msg) ])
+             (fun ((k : error_kind), msg) ->
+               obj [ ("code", str k.code); ("message", str msg) ])
              r.secondary) );
     ]
   in
@@ -242,7 +247,9 @@ let error_json r (e : error) =
       let listed = if listed then issues else [] in
       obj
         ((message :: constructed [] [])
-        @ (if created then listed @ secondary else references r.doctor e @ secondary @ listed))
+        @
+        if created then listed @ secondary else references r.doctor e @ secondary @ listed
+        )
 
 let envelope r =
   let head =
@@ -352,7 +359,9 @@ let sections ~short r =
   Option.iter
     (fun e -> Option.iter (fun d -> add body ("details: " ^ line (detail d))) e.details)
     r.error;
-  List.iter (fun (k, msg) -> add trail ("secondary: " ^ k.code ^ ": " ^ line msg)) r.secondary;
+  List.iter
+    (fun (k, msg) -> add trail ("secondary: " ^ k.code ^ ": " ^ line msg))
+    r.secondary;
   List.iter (fun s -> add trail ("reminder: " ^ line s)) r.guidance.reminders;
   Option.iter (fun s -> add trail ("hint: " ^ s)) r.guidance.hint;
   if final then add trail (verdict r);
@@ -417,7 +426,8 @@ let to_result a =
     | Lines t -> join [ t.lead; t.body; t.trail ]
     | Composed groups -> join groups
   in
-  if a.on_stdout then { stdout = data; stderr = ""; exit_code = a.status; envelope = a.sent }
+  if a.on_stdout then
+    { stdout = data; stderr = ""; exit_code = a.status; envelope = a.sent }
   else { stdout = ""; stderr = data; exit_code = a.status; envelope = a.sent }
 
 let measured result = String.length result.stdout + String.length result.stderr

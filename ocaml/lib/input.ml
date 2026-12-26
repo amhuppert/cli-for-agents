@@ -274,7 +274,7 @@ type model = {
   levels : level_info list;
   payload : payload_info option;
   output : output;
-  out_refusal : string;  (* why [--out] is refused where it is not permitted *)
+  out_refusal : string; (* why [--out] is refused where it is not permitted *)
 }
 
 let generated ?(role = Framework) ?(required = false) ?(source = Flag) ?file_max name
@@ -362,7 +362,8 @@ let twin_out path =
      not saved." ^ destination,
     Printf.sprintf
       "--out on %S saves JSON data: its text output is bounded and printed inline. Add \
-       --json." path )
+       --json."
+      path )
 
 let out_flag ~path ~levels ~output ~writes ~twin =
   let eligible =
@@ -383,24 +384,29 @@ let out_flag ~path ~levels ~output ~writes ~twin =
          JSON data with --json." ^ check
     | Bounded, Some twin ->
         Printf.sprintf
-          "Only the check %S accepts --out, with --json: it saves the check's JSON data to \
-           this file." twin
+          "Only the check %S accepts --out, with --json: it saves the check's JSON data \
+           to this file."
+          twin
     | Bounded, None ->
         "With --json, save the JSON data to this file instead of printing it. "
-        ^ if eligible = "" then "Text output is not saved."
-          else "Text is saved only with " ^ eligible ^ "."
+        ^
+        if eligible = "" then "Text output is not saved."
+        else "Text is saved only with " ^ eligible ^ "."
   in
   let refusal =
     if writes then
       Printf.sprintf
         "--out is not accepted by %S: a write prints its receipt so its outcome is never \
-         only in a file." path
+         only in a file."
+        path
       ^ Option.fold ~none:""
-          ~some:(Printf.sprintf " Its check %S accepts --json --out <path>.") twin
+          ~some:(Printf.sprintf " Its check %S accepts --json --out <path>.")
+          twin
     else
       Printf.sprintf
         "--out on %S saves JSON data: its text output is bounded and printed inline. Add \
-         --json%s." path
+         --json%s."
+        path
         (if eligible = "" then ""
          else ", or select " ^ eligible ^ " to save that level's text")
   in
@@ -443,7 +449,9 @@ let model ~(globals : 'g t) ~(local : 'i t) ~path ~levels ~payload ~output ~writ
 (* The model of the check that shares its inputs with a payload write. *)
 let twin path m =
   let description, out_refusal = twin_out path in
-  let flag f = if f.desc.name = "out" then { f with desc = { f.desc with description } } else f in
+  let flag f =
+    if f.desc.name = "out" then { f with desc = { f.desc with description } } else f
+  in
   { m with flags = List.map flag m.flags; out_refusal }
 
 let shared f = f.desc.source = Global || (f.role = Framework && f.desc.shape = Bool)

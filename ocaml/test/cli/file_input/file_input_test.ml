@@ -19,8 +19,7 @@ let check_command =
   let input =
     let open Input in
     let+ source =
-      required
-        (flag ~file_max:16 "source" "Source text." (string ~max_length:6 ()))
+      required (flag ~file_max:16 "source" "Source text." (string ~max_length:6 ()))
     and+ parameters =
       optional
         (flag ~file_max:8 "parameters" "Parameters text." (string ~min_length:1 ()))
@@ -108,7 +107,8 @@ let cause path text = "Flag --source-file " ^ quoted path ^ " could not be read:
    handler unchanged within the byte limit and the UTF-16 length bound. *)
 let literal () =
   let f = fixture ~stdin:"\x00\x00" () in
-  accepted "BOM, NUL and emoji" [ "--source-file"; "/in/literal" ]
+  accepted "BOM, NUL and emoji"
+    [ "--source-file"; "/in/literal" ]
     ("\xef\xbb\xbf\x00" ^ emoji, None);
   accepted "empty source and NUL parameters"
     [ "--parameters-file"; "/in/nul"; "--source-file"; "/in/empty" ]
@@ -125,19 +125,26 @@ let literal () =
     ~why:
       "Flag --parameters-file \"/in/empty\" expected text with length >= 1, measured \
        length 0.";
-  accepted "six UTF-16 units" [ "--source-file"; "/in/three" ] (emoji ^ emoji ^ emoji, None);
-  refused "seven UTF-16 units" [ "--source-file"; "/in/seven" ]
+  accepted "six UTF-16 units"
+    [ "--source-file"; "/in/three" ]
+    (emoji ^ emoji ^ emoji, None);
+  refused "seven UTF-16 units"
+    [ "--source-file"; "/in/seven" ]
     ~message:"Input file value is invalid."
     ~why:
-      "Flag --source-file \"/in/seven\" expected text with length <= 6, measured length 7.";
+      "Flag --source-file \"/in/seven\" expected text with length <= 6, measured length \
+       7.";
   refused "distinct byte limit"
     [ "--source=x"; "--parameters-file"; "/in/three" ]
     ~message:"Input file exceeds its byte limit."
     ~why:"Flag --parameters-file \"/in/three\" exceeds the 8-byte limit.";
-  refused "source byte limit" [ "--source-file"; "/in/seventeen" ]
+  refused "source byte limit"
+    [ "--source-file"; "/in/seventeen" ]
     ~message:"Input file exceeds its byte limit."
     ~why:"Flag --source-file \"/in/seventeen\" exceeds the 16-byte limit.";
-  refused "invalid UTF-8" [ "--source-file"; "/in/bad" ] ~message:"Input is not valid UTF-8."
+  refused "invalid UTF-8"
+    [ "--source-file"; "/in/bad" ]
+    ~message:"Input is not valid UTF-8."
     ~why:"Flag --source-file \"/in/bad\" is not valid UTF-8 text.";
   refused "stdin overflow"
     ~host:(Testing.host (fixture ~stdin:"123456789" ()))
@@ -160,7 +167,8 @@ let order () =
   let f = fixture () in
   refused "first failure" ~host:(Testing.host f)
     [ "--parameters-file"; "/in/seventeen"; "--source-file"; "/in/missing" ]
-    ~message:unreadable ~why:(cause "/in/missing" "file does not exist.");
+    ~message:unreadable
+    ~why:(cause "/in/missing" "file does not exist.");
   if Testing.calls f <> [ "read /in/missing" ] then
     fail "reads after failure: %s" (String.concat ", " (Testing.calls f));
   refused "second flag fails"
@@ -181,20 +189,29 @@ let generic code =
   "file read failed" ^ code ^ "; check that it is a readable regular file."
 
 let causes () =
-  refused "missing" [ "--source-file"; "/in/missing" ] ~message:unreadable
+  refused "missing"
+    [ "--source-file"; "/in/missing" ]
+    ~message:unreadable
     ~why:(cause "/in/missing" "file does not exist.");
-  refused "directory" [ "--source-file"; "/in/dir" ] ~message:unreadable
+  refused "directory"
+    [ "--source-file"; "/in/dir" ]
+    ~message:unreadable
     ~why:(cause "/in/dir" "path is a directory, not a file.");
   List.iter
     (fun (name, exn, text) ->
-      refused name ~host:(failing exn) [ "--source-file"; "/in/failing" ] ~message:unreadable
-        ~why:(cause "/in/failing" text))
+      refused name ~host:(failing exn)
+        [ "--source-file"; "/in/failing" ]
+        ~message:unreadable ~why:(cause "/in/failing" text))
     [
       ( "parent",
         Unix.Unix_error (Unix.ENOTDIR, "open", "/in/failing"),
         "a parent path component is not a directory." );
-      ("denied", Unix.Unix_error (Unix.EACCES, "open", "/in/failing"), "OS denied read access.");
-      ("not permitted", Unix.Unix_error (Unix.EPERM, "open", "/in/failing"), "OS denied read access.");
+      ( "denied",
+        Unix.Unix_error (Unix.EACCES, "open", "/in/failing"),
+        "OS denied read access." );
+      ( "not permitted",
+        Unix.Unix_error (Unix.EPERM, "open", "/in/failing"),
+        "OS denied read access." );
       ("non-regular", Unix.Unix_error (Unix.EINVAL, "read", "/in/failing"), generic "");
       ( "name too long",
         Unix.Unix_error (Unix.ENAMETOOLONG, "open", "/in/failing"),
@@ -233,7 +250,8 @@ let unix () =
       accepted "Unix NUL" ~host:Host.unix [ "--source-file"; file ] ("a\x00b", None);
       refused "Unix FIFO" ~host:Host.unix [ "--source-file"; fifo ] ~message:unreadable
         ~why:(cause fifo (generic ""));
-      refused "Unix directory" ~host:Host.unix [ "--source-file"; dir ] ~message:unreadable
+      refused "Unix directory" ~host:Host.unix [ "--source-file"; dir ]
+        ~message:unreadable
         ~why:(cause dir "path is a directory, not a file."))
 
 (* A reason that fits keeps the full quoted path. Otherwise a path over 80 UTF-16
@@ -265,8 +283,8 @@ let paths () =
     [ "--source=x"; "--parameters-file"; controls ]
     ~message:unreadable
     ~why:
-      "Flag --parameters-file could not be read: file does not exist. Its path exceeds the \
-       diagnostic limit."
+      "Flag --parameters-file could not be read: file does not exist. Its path exceeds \
+       the diagnostic limit."
 
 let () =
   let failures =

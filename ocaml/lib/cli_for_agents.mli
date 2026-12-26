@@ -126,8 +126,8 @@ type success
 type refusal
 
 (** Opt-in reply data and domain refusals with the bytes of JavaScript [JSON.stringify].
-    Checked data can hold isolated UTF-16 code units, for example in strings decoded
-    from JSON text. Ordinary [data] and [json] keep their strict checks and writer. *)
+    Checked data can hold isolated UTF-16 code units, for example in strings decoded from
+    JSON text. Ordinary [data] and [json] keep their strict checks and writer. *)
 module Ecma : sig
   type t
   (** A checked value together with its compact UTF-8 JSON bytes. *)
@@ -179,14 +179,14 @@ module Ecma : sig
       checked data stay in the payload and a binary reply still delivers its bytes. *)
 
   val refuse : error -> refusal
-  (** The refusal of [refuse error] in the details-first layout of a domain error.
-      The error keeps its own catalog check. In the JSON error member its [message],
-      supplied [details], own nonempty [issues], [why], [code] and [exitClass] come first,
-      in that order, and the usual remaining members follow. Without its own issues the
-      issues member keeps its usual trailing position. Each of the error's own issues is
-      written as [code], optional [path], then [message], also where a compact receipt
-      lists it. Issues added by guidance or the library keep their usual member order. A
-      compact error keeps its usual projection.
+  (** The refusal of [refuse error] in the details-first layout of a domain error. The
+      error keeps its own catalog check. In the JSON error member its [message], supplied
+      [details], own nonempty [issues], [why], [code] and [exitClass] come first, in that
+      order, and the usual remaining members follow. Without its own issues the issues
+      member keeps its usual trailing position. Each of the error's own issues is written
+      as [code], optional [path], then [message], also where a compact receipt lists it.
+      Issues added by guidance or the library keep their usual member order. A compact
+      error keeps its usual projection.
 
       The whole JSON envelope, and the compact text of a printed [details:] line before
       the usual line separator escaping, use the [encode] writer, so DEL stays literal.
@@ -258,10 +258,10 @@ module Host : sig
       [publish ~replace path bytes] takes a canonical path, writes exactly [bytes] and is
       atomic. A path ending in [/] raises [EISDIR]. A missing parent raises [ENOENT]. With
       [replace:true] a regular file is replaced or a missing entry created, a directory
-      raises [EISDIR] and any other existing entry raises [Collision]. With [replace:false]
-      identical existing bytes are kept and anything else, including a directory, raises
-      [Collision]. Delivery replaces only for an explicit [--out]. Content-addressed
-      artifacts never replace. *)
+      raises [EISDIR] and any other existing entry raises [Collision]. With
+      [replace:false] identical existing bytes are kept and anything else, including a
+      directory, raises [Collision]. Delivery replaces only for an explicit [--out].
+      Content-addressed artifacts never replace. *)
 
   exception Collision
   exception Cancelled
@@ -287,14 +287,14 @@ module Host : sig
       must already exist and is never created. Its absence raises [ENOENT], or [ENOTDIR]
       for a nondirectory, naming the parent. The bytes go to a private exclusive
       close-on-exec staging file beside the destination, written in full through a
-      descriptor, given its final mode, synchronized and closed. With [replace:true] that file is renamed over a
-      regular file or into a missing entry with mode 0600. A directory raises [EISDIR] and
-      any other existing entry raises [Collision], both before staging. With
-      [replace:false] the staged file is hard-linked into place, existing identical bytes
-      are kept and anything else raises [Collision]. The parent directory is then
-      synchronized. A failure before the rename or link leaves the destination as it was,
-      removes the staging file and raises the original exception. A later failure cannot
-      be rolled back. There are no locks or retries. *)
+      descriptor, given its final mode, synchronized and closed. With [replace:true] that
+      file is renamed over a regular file or into a missing entry with mode 0600. A
+      directory raises [EISDIR] and any other existing entry raises [Collision], both
+      before staging. With [replace:false] the staged file is hard-linked into place,
+      existing identical bytes are kept and anything else raises [Collision]. The parent
+      directory is then synchronized. A failure before the rename or link leaves the
+      destination as it was, removes the staging file and raises the original exception. A
+      later failure cannot be rolled back. There are no locks or retries. *)
 
   val now : t -> float
 
@@ -302,8 +302,8 @@ module Host : sig
   (** Clock and sleep use seconds. A cancelled sleep returns early. *)
 
   val read : ?cancelled:(unit -> bool) -> t -> max_bytes:int -> string -> string
-  (** Read a bounded file or [-] for stdin. Raises [Too_large] on overflow and
-      [Cancelled] once [cancelled] returns true. *)
+  (** Read a bounded file or [-] for stdin. Raises [Too_large] on overflow and [Cancelled]
+      once [cancelled] returns true. *)
 
   exception Too_large
 end
@@ -311,8 +311,8 @@ end
 type policy = { directory : string; forbidden_roots : string list }
 (** Containment checks ignore trailing separators on [directory] and each of
     [forbidden_roots], except that [/] contains every absolute path. A root contains
-    itself, with or without trailing separators, and its descendants, never a sibling
-    that merely shares its prefix.
+    itself, with or without trailing separators, and its descendants, never a sibling that
+    merely shares its prefix.
 
     All paths must be text. Delivery resolves [directory], then the forbidden roots, and
     creates the directory only when missing and outside every forbidden root. An explicit
@@ -430,11 +430,16 @@ val doc :
   string ->
   doc
 
-type output = Bounded | Artifact | Binary
-(** Every read and every [Artifact] or [Binary] command declares [--out]. A bounded
-    write declares it only when it takes a payload, and then refuses it and names its
-    validation twin. Resolution permits a bounded destination only for an
-    artifact-eligible selection or, through the runtime, a JSON read, which a twin is. *)
+type output =
+  | Bounded
+  | Artifact
+  | Binary
+      (** Every read and every [Artifact] or [Binary] command declares [--out]. A bounded
+          write declares it only when it takes a payload, and then refuses it and names
+          its validation twin. Resolution permits a bounded destination only for an
+          artifact-eligible selection or, through the runtime, a JSON read, which a twin
+          is. *)
+
 type presentation = Query | Outcome
 type 'a payload
 
@@ -494,10 +499,10 @@ val command :
   'g command
 (** Each example supplies tokens after the command path and a rationale.
 
-    [failure_detail] is a nonnegative safe integer inline allowance in UTF-8 bytes for the printed body
-    of a failed text reply, which then has no line limit. Without it the body holds at
-    most four lines and 2,048 bytes. A body beyond its limit is saved whole, and the
-    inline excerpt keeps what fits. Either way at most four secondary failures print
+    [failure_detail] is a nonnegative safe integer inline allowance in UTF-8 bytes for the
+    printed body of a failed text reply, which then has no line limit. Without it the body
+    holds at most four lines and 2,048 bytes. A body beyond its limit is saved whole, and
+    the inline excerpt keeps what fits. Either way at most four secondary failures print
     individually.
 
     [max_bytes] replaces the output budget of the CLI for the replies of this command, but
@@ -583,10 +588,11 @@ module Reference : sig
 end
 
 type format = Text | Json
+
 type run_result = { stdout : string; stderr : string; exit_code : int; envelope : json }
 (** [envelope] is the structured response. With [Ecma.data] or [Ecma.structural] its
-    strings can hold isolated units in their internal WTF-8 form, while [stdout],
-    [stderr] and artifacts hold only their escapes. *)
+    strings can hold isolated units in their internal WTF-8 form, while [stdout], [stderr]
+    and artifacts hold only their escapes. *)
 
 val decode_envelope : string -> (json, string) result
 (** Validate untrusted JSON, including operation, recovery, error and artifact
@@ -615,18 +621,18 @@ end
 val main : ?on_spill:(Spill.t -> unit) -> ?argv:string list -> 'g cli -> 'a
 (** Run [argv], by default [Sys.argv] without the executable, drain output once and exit.
     SIGINT and SIGTERM request cooperative cancellation. Interrupted and short writes
-    resume. A reader that has gone counts as delivered. Any other write failure turns
-    exit 0 into 1.
+    resume. A reader that has gone counts as delivered. Any other write failure turns exit
+    0 into 1.
 
     [on_spill] is called at most once, after the reply is final and before anything is
-    written, when all of these hold: the attempted inline reply exceeds the budget,
-    the reply has no binary body, [--out] was not given, and the output was unplanned.
-    Output is planned when the selected level is artifact-eligible or, with no selected
-    level, the command declares [Artifact]. A validation twin's output is never planned.
-    Failed replies, a missing artifact policy and a failed save still qualify; exceeding
-    only the text diagnostic limit does not. Exceptions from [on_spill] are ignored and
-    never change the reply, its publication or the exit code. The record carries no
-    argument values or file paths. *)
+    written, when all of these hold: the attempted inline reply exceeds the budget, the
+    reply has no binary body, [--out] was not given, and the output was unplanned. Output
+    is planned when the selected level is artifact-eligible or, with no selected level,
+    the command declares [Artifact]. A validation twin's output is never planned. Failed
+    replies, a missing artifact policy and a failed save still qualify; exceeding only the
+    text diagnostic limit does not. Exceptions from [on_spill] are ignored and never
+    change the reply, its publication or the exit code. The record carries no argument
+    values or file paths. *)
 
 module Testing : sig
   type fixture
