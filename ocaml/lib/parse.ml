@@ -20,6 +20,9 @@ type raw = {
 type selection = {
   raw : raw;
   level : string option;
+  (* Local delta. The selected level is artifact-eligible. Delivery keeps a
+     default selection's excerpt and gives this one a receipt. *)
+  artifact_level : bool;
   out : string option;
   values : (descriptor * string list) list;
   files : (descriptor * int * string) list;
@@ -56,7 +59,7 @@ let distance a b =
     a;
   row.(String.length b)
 
-let similar unknown flags =
+let suggest unknown names =
   if String.length unknown > 128 then ""
   else
     let words s =
@@ -66,13 +69,12 @@ let similar unknown flags =
     let mine = words unknown in
     let ranked =
       List.filter_map
-        (fun f ->
-          let k = f.desc.name in
+        (fun k ->
           let shared = List.length (List.filter (fun w -> List.mem w mine) (words k)) in
           let d = distance unknown k in
           if shared > 0 || (String.length unknown >= 4 && d <= 2) then Some (-shared, d, k)
           else None)
-        flags
+        names
       |> List.sort compare
     in
     let rec take n = function
@@ -81,6 +83,26 @@ let similar unknown flags =
       | (_, _, k) :: xs -> ("--" ^ k) :: take (n - 1) xs
     in
     if ranked = [] then "" else " Similar: " ^ String.concat ", " (take 3 ranked) ^ "."
+
+(* Local delta. A rejected word as one quoted line of at most 32 characters, which a
+   diagnostic always has room for. *)
+let echo word =
+  let b = Buffer.create 64 in
+  let rec add i count =
+    if i < String.length word then
+      if count = 32 then Buffer.add_string b "\u{2026}"
+      else
+        let d = String.get_utf_8_uchar word i in
+        let n = Uchar.utf_decode_length d in
+        (match Uchar.to_int (Uchar.utf_decode_uchar d) with
+        | 0x22 | 0x5c -> Printf.bprintf b "\\%c" word.[i]
+        | u when u < 0x20 || (u >= 0x7f && u < 0xa0) || u = 0x2028 || u = 0x2029 ->
+            Printf.bprintf b "\\u%04x" u
+        | _ -> Buffer.add_substring b word i n);
+        add (i + n) (count + 1)
+  in
+  add 0 0;
+  "\"" ^ Buffer.contents b ^ "\""
 
 let split_flags args =
   let rec loop formats = function
@@ -111,7 +133,9 @@ let check_value d s =
          ("Invalid " ^ label d ^ ". Expected " ^ expected d.shape ^ ".")
          ("Invalid " ^ label d ^ ". See --help for accepted values."))
 
-let select (m : model) raw =
+(* Local delta. [json_export] permits an explicit destination for data the
+   caller will deliver as JSON, whatever level is selected. *)
+let select ?(json_export = false) (m : model) raw =
   let chosen = ref [] and values = ref [] and files = ref [] in
   let add d xs =
     List.iter (check_value d) xs;
@@ -189,37 +213,65 @@ let select (m : model) raw =
         | Some l -> Some l)
   in
   let out = first raw.flags "out" in
-  if
-    out <> None && m.output = Bounded
-    && not (Option.fold ~none:false ~some:(fun l -> l.artifact) level)
-  then reject "Output path requires an artifact-eligible selection.";
+  let artifact_level = Option.fold ~none:false ~some:(fun l -> l.artifact) level in
+  if out <> None && m.output = Bounded && (not artifact_level) && not json_export then
+    reject ~path:[ Key "out" ] (bounded m.out_refusal "--out needs --json here. See --help.");
   if List.length (List.filter (fun (_, _, p) -> p = "-") !files) > 1 then
     reject "Multiple stdin consumers are forbidden.";
   {
     raw;
     level = Option.map (fun l -> l.level_name) level;
+    artifact_level;
     out;
     values = List.rev !values;
     files = List.rev !files;
   }
 
-let resolve router tokens =
-  let rec scan path target options offline pos flags = function
-    | [] -> (path, target, offline, List.rev pos, flags, [])
+(* Local delta. The argument scan reads only these facts about an accepted flag. *)
+module Fact = struct
+  type t = { name : string; boolean : bool; repeatable : bool }
+end
+
+let fact (f : flag_spec) =
+  {
+    Fact.name = f.desc.name;
+    boolean = (match f.desc.shape with Bool -> true | _ -> false);
+    repeatable = f.desc.many;
+  }
+
+(* A group accepts the grammar's common flags. An endpoint carries its leaf,
+   every flag it accepts and whether [--] starts passthrough. *)
+type 'l place = Branch | Endpoint of 'l * Fact.t list * bool
+
+type 'l grammar = {
+  program : string;
+  common : Fact.t list;
+  find : string -> 'l place option;
+  below : string -> string list;
+}
+
+type 'l walk = Answer of route * format * raw | Choice of string * 'l * raw
+
+(* Scan argv through the framework booleans and the offline decision. Raises
+   [Invalid_input] with the ordinary diagnostic. A choice selects a leaf only.
+   Its inputs are still unchecked. *)
+let walk g tokens =
+  let rec scan path place options offline pos flags = function
+    | [] -> (path, place, offline, List.rev pos, flags, [])
     | token :: tail -> (
         if String.contains token '\000' || not (String.is_valid_utf_8 token) then
           reject "Invalid argv token.";
-        let allowed = match target with Hub -> router.shared | Leaf (_, m) -> m.flags in
+        let allowed = match place with Branch -> g.common | Endpoint (_, fs, _) -> fs in
         if options && token = "--" then
-          match target with
-          | Leaf (_, m) when m.passthrough ->
+          match place with
+          | Endpoint (_, _, true) ->
               if
                 List.exists
                   (fun s -> String.contains s '\000' || not (String.is_valid_utf_8 s))
                   tail
               then reject "Invalid passthrough.";
-              (path, target, offline, List.rev pos, flags, tail)
-          | _ -> scan path target false offline pos flags tail
+              (path, place, offline, List.rev pos, flags, tail)
+          | _ -> scan path place false offline pos flags tail
         else if options && String.starts_with ~prefix:"--" token then (
           let key, v =
             match String.index_opt token '=' with
@@ -228,78 +280,116 @@ let resolve router tokens =
                   Some (String.sub token (i + 1) (String.length token - i - 1)) )
             | None -> (String.sub token 2 (String.length token - 2), None)
           in
-          let help =
-            String.concat " " (List.filter (( <> ) "") [ router.name; path; "--help" ])
-          in
           let f =
-            match List.find_opt (fun f -> f.desc.name = key) allowed with
+            match List.find_opt (fun f -> f.Fact.name = key) allowed with
             | Some f -> f
             | None ->
+                let help =
+                  String.concat " " (List.filter (( <> ) "") [ g.program; path; "--help" ])
+                in
                 reject
                   ("Flag --" ^ key ^ " is not accepted here."
-                  ^ (match target with
-                    | Hub ->
+                  ^ (match place with
+                    | Branch ->
                         " Put command-specific flags after the complete command path."
                     | _ -> "")
-                  ^ similar key allowed ^ " Use " ^ help ^ ".")
+                  ^ suggest key (List.map (fun f -> f.Fact.name) allowed)
+                  ^ " Use " ^ help ^ ".")
           in
           let x, tail =
             match (v, tail) with
             | Some x, _ -> (x, tail)
-            | None, _ when f.desc.shape = Bool -> ("true", tail)
+            | None, _ when f.Fact.boolean -> ("true", tail)
             | None, x :: rest when not (is_option x) -> (x, rest)
             | _ -> reject "Missing flag value. Use equals for a leading dash."
           in
           let old = flag_values flags key in
-          if old <> [] && not f.desc.many then reject ("Duplicate flag --" ^ key ^ ".");
-          scan path target options offline pos
+          if old <> [] && not f.Fact.repeatable then
+            reject ("Duplicate flag --" ^ key ^ ".");
+          scan path place options offline pos
             ((key, x :: old) :: List.remove_assoc key flags)
             tail)
         else if options && is_option token then reject "Unknown option token."
         else if offline <> None then reject "Unexpected token after offline route."
         else
-          match target with
-          | Leaf _ -> scan path target options offline (token :: pos) flags tail
-          | Hub when path = "" && (token = "version" || token = "exit-codes") ->
-              scan path target options
+          match place with
+          | Endpoint _ -> scan path place options offline (token :: pos) flags tail
+          | Branch when path = "" && (token = "version" || token = "exit-codes") ->
+              scan path place options
                 (Some (if token = "version" then Version_info else Exit_codes))
                 pos flags tail
-          | Hub -> (
+          | Branch -> (
               let next = if path = "" then token else path ^ " " ^ token in
-              match if valid_name token then router.lookup next else None with
+              match if valid_name token then g.find next else None with
               | Some node -> scan next node options offline pos flags tail
               | None ->
-                  reject
-                    ("Unknown command path. Use " ^ router.name
+                  let unknown =
+                    "Unknown command path " ^ echo token ^ ". Use " ^ g.program
                     ^ (if path = "" then "" else " " ^ path)
-                    ^ " --help. Commands: "
-                    ^ String.concat ", " (router.children path)
-                    ^ ".")))
+                    ^ " --help."
+                  in
+                  let commands = String.concat ", " (g.below path) in
+                  reject (bounded (unknown ^ " Commands: " ^ commands ^ ".") unknown)))
+  in
+  let path, place, offline, positionals, flags, pass =
+    scan "" Branch true None [] [] tokens
+  in
+  let flags = List.rev_map (fun (k, xs) -> (k, List.rev xs)) flags in
+  let flag k =
+    match first flags k with
+    | None | Some "false" -> false
+    | Some "true" -> true
+    | _ ->
+        reject ~path:[ Key "flags"; Key k ]
+          ("Invalid flag --" ^ k ^ ". Expected true or false.")
+  in
+  let help = flag "help" and version = flag "version" in
+  let format = if flag "json" then Json else Text in
+  if (help && (version || offline <> None)) || (version && offline = Some Exit_codes)
+  then reject "Conflicting offline routes.";
+  let raw = { positionals; flags; pass } in
+  if help || tokens = [] then Answer (Help path, format, raw)
+  else if version then Answer (Version_info, format, raw)
+  else
+    match (offline, place) with
+    | Some r, _ -> Answer (r, format, raw)
+    | _, Branch -> reject "A group requires a command or --help."
+    | _, Endpoint (leaf, _, _) -> Choice (path, leaf, raw)
+
+(* Local delta. [json_export] decides for the selected node whether selection
+   may export JSON data. It defaults to false. An offline answer saves nothing, so it
+   refuses a destination. *)
+let resolve ?(json_export = fun _ -> false) router tokens =
+  let find p =
+    Option.map
+      (function
+        | Hub -> Branch
+        | Leaf (node, m) ->
+            Endpoint ((node, m), List.map fact m.flags, m.passthrough))
+      (router.lookup p)
+  in
+  let g =
+    {
+      program = router.name;
+      common = List.map fact router.shared;
+      find;
+      below = router.children;
+    }
   in
   try
-    let path, target, offline, positionals, flags, pass =
-      scan "" Hub true None [] [] tokens
-    in
-    let flags = List.rev_map (fun (k, xs) -> (k, List.rev xs)) flags in
-    let flag k =
-      match first flags k with
-      | None | Some "false" -> false
-      | Some "true" -> true
-      | _ ->
-          reject ~path:[ Key "flags"; Key k ]
-            ("Invalid flag --" ^ k ^ ". Expected true or false.")
-    in
-    let help = flag "help" and version = flag "version" in
-    ignore (flag "json");
-    if (help && (version || offline <> None)) || (version && offline = Some Exit_codes)
-    then reject "Conflicting offline routes.";
-    if help || tokens = [] then Offline (Help path)
-    else if version then Offline Version_info
-    else
-      match (offline, target) with
-      | Some r, _ -> Offline r
-      | _, Hub -> reject "A group requires a command or --help."
-      | _, Leaf (node, m) -> Run (node, select m { positionals; flags; pass })
+    match walk g tokens with
+    | Answer (r, _, raw) ->
+        if List.mem_assoc "out" raw.flags then
+          reject ~path:[ Key "out" ]
+            ("--out is not accepted with "
+            ^ (match r with
+              | Help _ -> "--help"
+              | Version_info -> "--version"
+              | Exit_codes -> "exit-codes")
+            ^ ": it prints offline text, not a result to save.");
+        Offline r
+    | Choice (_, (node, m), raw) ->
+        Run (node, select ~json_export:(json_export node) m raw)
   with Invalid_input i -> Invalid i
 
 let reference (m : model) ~writes ~path raw =

@@ -168,5 +168,9 @@ let update ?(host = Host.unix) ?commands ?(max_bytes = 1048576) ~mode ~path ~mar
       (Printf.sprintf "Reference is %d bytes with a %d-byte generated block. Limit is %d."
          document_bytes generated_bytes max_bytes);
     let changed = content <> original in
-    if mode = `Write && changed then host.publish ~replace:true path content;
+    (* Local delta. The Unix publisher makes new files private, so a host that
+       keeps it uses the same publisher with the existing permission bits. *)
+    if mode = `Write && changed then
+      if host.publish == Host.unix.Host.publish then Host.rewrite path content
+      else host.publish ~replace:true path content;
     { validation; changed; generated_bytes; document_bytes; max_bytes }

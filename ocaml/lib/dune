@@ -1,5 +1,5 @@
 (library
  (name cli_for_agents)
  (public_name cli_for_agents)
- (libraries unix str threads yojson digestif))
+ (libraries unix str threads yojson digestif dtoa))
 

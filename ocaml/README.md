@@ -13,8 +13,8 @@ and files are external inputs. Independent invocations may overlap.
 
 ## Build and run
 
-From this directory, use a 64-bit OCaml 5.1+ switch, Dune 3.11+, Yojson and
-Digestif. With an initialized opam installation you can create a local switch.
+From this directory, use a 64-bit OCaml 5.1+ switch, Dune 3.11+, Yojson,
+Digestif and Dtoa (at least 0.3.3). With an initialized opam installation you can create a local switch.
 
 ```sh
 opam switch create . 5.4.0 --no-install
@@ -85,6 +85,8 @@ on connection errors.
   an OCaml value or a list of schema issues. A mutation's check prints the
   payload hash and optional JSON preview. The application can prepare an opaque
   value such as a closure. Only the corresponding commit function receives it.
+  Supply `prepared ~text` to customize the check's text while keeping its JSON
+  preview, and `payload ~combined_why` for schema errors on merged inputs.
   Every write prepares again. Preparation must be free of durable changes.
 * **Write reports preserve uncertainty.** `Applied` needs at least one reported
   recovery ID and can carry a failed result. `Not_applied` and `Unknown` can
@@ -100,6 +102,7 @@ on connection errors.
   and the `Reply` projections, evaluate rules, and resolve artifact policy while
   the app is alive. Release runs before text rendering and publication. Use
   immutable values in renderers. Supply `on_conflict` when using guidance rules.
+  `Reply.guided` tells a callback whether the handler supplied guidance.
   An instruction suppresses hints and distinct instructions yield a stop verdict.
 
 ## Operational details
@@ -111,10 +114,25 @@ in dynamic help providers. `Host.unix` handles real files. `Testing.fixture`
 provides virtual files, stdin, a clock and a call log.
 
 The combined stream limit defaults to 32,768 bytes with an 8,192-byte floor.
-Automatic overflow saves a complete response. `--out` on an eligible read
-saves the command data, and binary exports always save their bytes. The
-artifact directory is created on demand after canonical containment checks.
-Only identical existing files can be reused. The caller owns cleanup.
+A command can override the budget with `~max_bytes`. Text failures normally get
+four body lines and 2,048 bytes. Set `~failure_detail` to replace both with a
+byte allowance. The separate four-secondary-failure limit still applies.
+Automatic overflow saves the complete reply when storage is configured.
+Text retains a query head or an outcome tail. Pass `main ~on_spill` to observe
+unplanned spills, including failed saves.
+
+JSON reads (including checks) accept `--out` at every level. Text exports
+require eligible output. The runtime creates the artifact directory on demand.
+An explicit destination replaces an ordinary file within it. Names beginning
+with 64 lowercase hex digits and a hyphen are reserved for automatic artifacts,
+which reuse only identical files. Binary exports always save their bytes.
+The caller owns cleanup.
+
+Use `Ecma.encode` with `Ecma.bytes`, `Ecma.data` or `Ecma.structural` for
+JavaScript number spelling, string escapes and ordered reply data. The last
+form prints indented JSON in text mode. `Ecma.refuse` preserves the paired
+details-first error layout. `Input.matching` pairs a predicate with the
+pattern printed in help.
 See the [protocol contract](../docs/design/public-contract.md) for the exit
 taxonomy, guidance order and artifact fields.
 

@@ -1,17 +1,26 @@
 open Protocol
 open Input
 
-type data = { body : json; render : (unit -> string) option }
+(* Local delta. [ecma] holds the checked value and bytes behind [body].
+   Only [ecma] and [structural] set it and skip the ordinary reply check. *)
+type data = { body : json; render : (unit -> string) option; ecma : Ecma.t option }
 
 let data ?text encode value =
-  { body = encode value; render = Option.map (fun f () -> f value) text }
+  { body = encode value; render = Option.map (fun f () -> f value) text; ecma = None }
 
 let json value = data Fun.id value
+let ecma ~text t = { body = Ecma.value t; render = Some (fun () -> text); ecma = Some t }
+
+(* Local delta. The deferred text is the two-space
+   [JSON.stringify] of the same checked value. *)
+let structural t = { body = Ecma.value t; render = Some (fun () -> Ecma.indented t); ecma = Some t }
 
 type binary = { basename : string; mime : string; bytes : string }
 type meta = { authored : Guidance.t option; outcome : outcome option }
 type success = { data : data; binary : binary option; meta : meta; issues : issue list }
-type refusal = { error : error; meta : meta; extra : data option }
+(* Local delta. [paired] selects the details-first error layout. Only
+   [paired_refusal] sets it. *)
+type refusal = { error : error; meta : meta; extra : data option; paired : bool }
 type reply = (success, refusal) result
 
 module Reply = struct
@@ -25,6 +34,10 @@ module Reply = struct
 
   let error = function Ok _ -> None | Error r -> Some r.error
   let issues = function Ok (s : success) -> s.issues | Error r -> r.error.issues
+
+  let guided = function
+    | Ok (s : success) -> Option.is_some s.meta.authored
+    | Error (r : refusal) -> Option.is_some r.meta.authored
 end
 
 let ok ?guidance ?outcome ?(issues = []) data =
@@ -47,18 +60,25 @@ let binary ?guidance ?outcome ?(issues = []) ~basename ~media_type:mime ~summary
     }
 
 let refuse ?guidance ?outcome ?data error =
-  { error; meta = { authored = guidance; outcome }; extra = data }
+  { error; meta = { authored = guidance; outcome }; extra = data; paired = false }
+
+let paired_refusal error = { (refuse error) with paired = true }
 
 type commit =
   | Applied of recovery * reply
   | Not_applied of refusal
   | Unknown of recovery * refusal
 
-type 'a prepared = { value : 'a; preview : json option; meta : meta }
+type 'a prepared = {
+  value : 'a;
+  preview : json option;
+  shown : string option;
+  meta : meta;
+}
 
-let prepared ?preview ?guidance ?outcome value =
+let prepared ?preview ?text:shown ?guidance ?outcome value =
   Option.iter check_json preview;
-  { value; preview; meta = { authored = guidance; outcome } }
+  { value; preview; shown; meta = { authored = guidance; outcome } }
 
 type 'g request = {
   globals : 'g;
@@ -148,9 +168,11 @@ type presentation = Query | Outcome
 type 'a payload = {
   info : payload_info;
   decode : (json -> ('a, issue list) result) Lazy.t;
+  combined_why : string option;
 }
 
-let payload ?schema ?text_input ~max_bytes ~examples decode =
+let payload ?schema ?text_input ?combined_why ~max_bytes ~examples decode =
+  Option.iter Protocol.summary combined_why;
   natural max_bytes;
   check (examples <> []) "Missing payload examples.";
   let values =
@@ -170,7 +192,7 @@ let payload ?schema ?text_input ~max_bytes ~examples decode =
       text field;
       text d)
     text_input;
-  { info = { schema; text_input; max_bytes; examples }; decode }
+  { info = { schema; text_input; max_bytes; examples }; decode; combined_why }
 
 type 'a level = { info : level_info; run : 'a Lazy.t }
 
@@ -232,14 +254,22 @@ type ('g, 'app, 'i) leaf = {
   context : ('g, 'app) context;
   examples : (string list * string) list;
   action : ('g, 'app, 'i) action;
+  failure_detail : int option;
+  max_bytes : int option;
 }
 
 type 'g command = Command : ('g, 'app, 'i) leaf -> 'g command
 
-let command ?(output = Bounded) ~context ~input ~examples doc action =
+(* Local delta. [failure_detail] is the most bytes of detail that a failure prints. [max_bytes]
+   replaces the output budget of the CLI. *)
+let command ?(output = Bounded) ?failure_detail ?max_bytes ~context ~input ~examples doc action =
   check (examples <> []) "A command needs at least one example.";
   List.iter (fun (_, why) -> text why) examples;
-  Command { doc; context; input; examples; output; action }
+  Option.iter natural failure_detail;
+  Option.iter
+    (fun n -> check (safe_int n && n >= Limits.minimum_output) "Invalid output budget.")
+    max_bytes;
+  Command { doc; context; input; examples; output; action; failure_detail; max_bytes }
 
 type help_context = {
   deadline_ms : int;

@@ -6,6 +6,7 @@ depends: [
   "ocaml" {>= "5.1"}
   "yojson" {>= "2.1"}
   "digestif" {>= "1.1"}
+  "dtoa" {>= "0.3.3"}
   "odoc" {with-doc}
 ]
 build: [

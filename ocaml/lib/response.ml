@@ -1,16 +1,24 @@
 open Protocol
 open Command
 
+(* Local delta. Payloads keep the reply data, so checked data choose their
+   writer wherever they appear. *)
 type payload =
-  | Inline of json
-  | Saved of { manifest : json; summary : json; spill : json option }
+  | Inline of data
+  | Saved of { manifest : json; summary : data; spill : json option }
 
 let payload_json = function
-  | Inline x -> obj [ ("kind", str "inline"); ("data", x) ]
+  | Inline d -> obj [ ("kind", str "inline"); ("data", d.body) ]
   | Saved { manifest; summary; spill } ->
       obj
-        ([ ("kind", str "artifact"); ("artifact", manifest); ("summary", summary) ]
+        ([ ("kind", str "artifact"); ("artifact", manifest); ("summary", summary.body) ]
         @ opt "spill" Fun.id spill)
+
+(* Local delta. A compact reply is projected from the original facts. Its
+   payload follows the remaining fields and an existing error keeps its slot.
+   [created] marks a delivery error replacing a success, which follows its
+   payload. [listed] says whether that error has an issues member at all. *)
+type form = Original | Compact of { created : bool; listed : bool }
 
 type response = {
   executable : string;
@@ -25,6 +33,11 @@ type response = {
   issues : issue list;
   outcome : outcome option;
   guidance : Guidance.selection;
+  (* Local delta. The error's details were added after its construction. *)
+  added_details : bool;
+  form : form;
+  (* Local delta. The original error came from [Ecma.refuse]. *)
+  paired : bool;
 }
 
 let line s =
@@ -103,10 +116,10 @@ let references doctor e =
 
 let assemble (cli : _ Registry.cli) emit (completed : Execution.completed) fallback =
   let report = completed.report in
-  let meta, data, binary, err, issues =
+  let meta, data, binary, err, issues, paired =
     match report.result with
-    | Ok s -> (s.meta, Some s.data, s.binary, None, s.issues)
-    | Error r -> (r.meta, r.extra, None, Some r.error, r.error.issues)
+    | Ok s -> (s.meta, Some s.data, s.binary, None, s.issues, false)
+    | Error r -> (r.meta, r.extra, None, Some r.error, r.error.issues, r.paired)
   in
   emit (obj [ ("type", str "guidance.arbitrate") ]);
   let selected =
@@ -142,16 +155,19 @@ let assemble (cli : _ Registry.cli) emit (completed : Execution.completed) fallb
     | None, (k, msg) :: tail -> (Some (error k msg), tail)
     | _ -> (err, !failures)
   in
-  let error =
+  (* Local delta. A conflict on an original error replaces its details in place
+     with [domain] then [conflict]. Details given to an error without them come
+     after its constructed fields. An error constructed after success has them
+     from construction. *)
+  let error, added_details =
     match (error, selected.conflict) with
     | Some e, Some conflict ->
-        Some
-          {
-            e with
-            details =
-              Some (obj ([ ("conflict", conflict) ] @ opt "domain" Fun.id e.details));
-          }
-    | _ -> error
+        let original = Option.is_some err in
+        let domain = if original then e.details else None in
+        ( Some
+            { e with details = Some (obj (opt "domain" Fun.id domain @ [ ("conflict", conflict) ])) },
+          original && domain = None )
+    | _ -> (error, false)
   in
   {
     executable = cli.name;
@@ -159,52 +175,97 @@ let assemble (cli : _ Registry.cli) emit (completed : Execution.completed) fallb
     operation = report.operation;
     presentation = completed.presentation;
     primary;
-    payload = Option.map (fun d -> Inline d.body) data;
+    payload = Option.map (fun d -> Inline d) data;
     binary;
     error;
     secondary;
     issues = issues @ selected.issues;
     outcome = meta.outcome;
     guidance = selected;
+    added_details;
+    form = Original;
+    paired;
   }
 
-let diagnostics r =
-  [
-    ("issues", `List (List.map issue_json r.issues));
-    ( "secondary",
-      `List
-        (List.map
-           (fun (k, msg) -> obj [ ("code", str k.code); ("message", str msg) ])
-           r.secondary) );
-  ]
-  @ opt "details" Fun.id (Option.bind r.error (fun e -> e.details))
+(* Local delta. The member order of an error depends on its origin. A domain error has its own message,
+   issues, details and why before code and class. A kernel error appends its
+   catalog explanation after the class and puts any other reason after the
+   message. Guidance extends the error's own issues in place. Issues, added
+   details, references and secondary failures otherwise follow those fields.
+
+   A compact error drops details and its own issues and keeps the remaining
+   fields in place. Issues, when listed, follow secondary on an existing error
+   and precede it on a created one.
+
+   A paired error from [Ecma.refuse] puts its details before its own issues and
+   writes each of those issues, wherever listed, as code, path and message.
+   Guidance and library issues keep their member order. *)
+let error_json r (e : error) =
+  let issue i =
+    match i.at with
+    | Some p when r.paired && List.memq i e.issues ->
+        obj [ ("code", str i.tag); ("path", path_json p); ("message", str i.detail) ]
+    | _ -> issue_json i
+  in
+  let issues = [ ("issues", `List (List.map issue r.issues)) ] in
+  let why = [ ("why", str e.why) ] in
+  let classified =
+    [ ("code", str e.kind.code); ("exitClass", str (exit_class e.kind.classification)) ]
+  in
+  let constructed own kept =
+    if r.paired then kept @ own @ why @ classified
+    else if not (List.mem e.kind kernel) then own @ kept @ why @ classified
+    else if e.why = e.kind.description then own @ kept @ classified @ why
+    else why @ own @ kept @ classified
+  in
+  let secondary =
+    [
+      ( "secondary",
+        `List
+          (List.map
+             (fun ((k : error_kind), msg) -> obj [ ("code", str k.code); ("message", str msg) ])
+             r.secondary) );
+    ]
+  in
+  let message = ("message", str e.message) in
+  match r.form with
+  | Original ->
+      let own = if e.issues = [] then [] else issues in
+      let details = opt "details" Fun.id e.details in
+      let kept, added = if r.added_details then ([], details) else (details, []) in
+      obj
+        ((message :: constructed own kept)
+        @ added @ references r.doctor e
+        @ (if own = [] then issues else [])
+        @ secondary)
+  | Compact { created; listed } ->
+      let listed = if listed then issues else [] in
+      obj
+        ((message :: constructed [] [])
+        @ (if created then listed @ secondary else references r.doctor e @ secondary @ listed))
 
 let envelope r =
+  let head =
+    [ ("ok", `Bool (r.error = None)); ("effect", str (effect_name r.operation)) ]
+    @ opt "recovery" Fun.id (recovery_of r.operation)
+  in
+  let payload = opt "payload" payload_json r.payload in
+  let outcome = opt "outcome" outcome_json r.outcome in
+  let reminders = [ ("reminders", strings r.guidance.reminders) ] in
+  let hint = opt "hint" str r.guidance.hint in
+  let instruction = opt "instruction" str r.guidance.instruction in
   let required =
     match r.error with
     | None -> [ ("issues", `List (List.map issue_json r.issues)) ]
-    | Some e ->
-        [
-          ( "error",
-            obj
-              ([
-                 ("code", str e.kind.code);
-                 ("exitClass", str (exit_class e.kind.classification));
-                 ("message", str e.message);
-                 ("why", str e.why);
-               ]
-              @ diagnostics r @ references r.doctor e) );
-        ]
+    | Some e -> [ ("error", error_json r e) ]
   in
   obj
-    ([ ("ok", `Bool (r.error = None)); ("effect", str (effect_name r.operation)) ]
-    @ opt "recovery" Fun.id (recovery_of r.operation)
-    @ opt "payload" payload_json r.payload
-    @ opt "outcome" outcome_json r.outcome
-    @ [ ("reminders", strings r.guidance.reminders) ]
-    @ opt "hint" str r.guidance.hint
-    @ opt "instruction" str r.guidance.instruction
-    @ required)
+    (match r.form with
+    | Original -> head @ payload @ outcome @ reminders @ hint @ instruction @ required
+    | Compact { created = false; _ } ->
+        head @ outcome @ reminders @ instruction @ required @ payload @ hint
+    | Compact { created = true; _ } ->
+        head @ outcome @ reminders @ instruction @ payload @ required @ hint)
 
 let verdict r =
   let head =
@@ -232,65 +293,147 @@ let verdict r =
   "outcome: "
   ^ String.concat "; " (head @ [ "effect: " ^ effect_name r.operation ] @ recovery @ state)
 
-let render_text ?(short = false) r =
-  let lines = Buffer.create 256 in
-  let add msg =
-    Buffer.add_string lines msg;
-    Buffer.add_char lines '\n'
-  in
+(* Local delta. One attempted reply: the JSON stream, or the printed text in the
+   three sections: lead, body and trail. Each printed line
+   costs its UTF-8 bytes plus one LF. Text is measured here and joined only when
+   it is displayed or saved whole. A compact text reply is composed from groups
+   of lines that delivery has already measured. *)
+type printed =
+  | Serialized of string
+  | Lines of {
+      lead : string list;
+      body : string list;
+      trail : string list;
+      body_lines : int;
+      body_bytes : int;
+    }
+  | Composed of string list list
+
+type attempt = {
+  sent : json;
+  status : int;
+  on_stdout : bool;
+  printed : printed;
+  length : int;
+}
+
+let line_bytes lines = List.fold_left (fun n s -> n + String.length s + 1) 0 lines
+
+let sections ~short r =
+  let lead = ref [] and body = ref [] and trail = ref [] in
+  let add part s = part := s :: !part in
   let final = r.error <> None || r.presentation = Outcome in
-  if (not final) && r.outcome <> None then add (verdict r);
+  if (not final) && r.outcome <> None then add lead (verdict r);
   let reference label ref_ =
-    add
+    add lead
       (if short then label ^ " argv: " ^ compact (strings (argv ref_))
        else label ^ ": " ^ render_invocation ~executable:r.executable ref_)
   in
   Option.iter
     (fun e ->
-      add ("error: " ^ e.kind.code ^ ": " ^ line e.message);
-      if e.why <> e.message then add ("why: " ^ line e.why);
+      add lead ("error: " ^ e.kind.code ^ ": " ^ line e.message);
+      if e.why <> e.message then add lead ("why: " ^ line e.why);
       if e.kind.classification = Connection then reference "doctor" r.doctor;
       Option.iter (reference "continuation") e.continuation)
     r.error;
-  if r.primary <> "" then add r.primary;
+  (* The primary keeps its blank lines. An empty primary has none. *)
+  if r.primary <> "" then List.iter (add body) (String.split_on_char '\n' r.primary);
+  let issues = if r.error = None then trail else body in
   List.iter
     (fun i ->
-      add
+      add issues
         ("issue: " ^ i.tag ^ ": " ^ line i.detail
         ^
         match i.at with
         | None -> ""
         | Some p -> " (" ^ line (compact (path_json p)) ^ ")"))
     r.issues;
+  let detail d = if r.paired then Ecma.envelope d else compact d in
   Option.iter
-    (fun e -> Option.iter (fun d -> add ("details: " ^ line (compact d))) e.details)
+    (fun e -> Option.iter (fun d -> add body ("details: " ^ line (detail d))) e.details)
     r.error;
-  List.iter (fun (k, msg) -> add ("secondary: " ^ k.code ^ ": " ^ line msg)) r.secondary;
-  List.iter (fun s -> add ("reminder: " ^ line s)) r.guidance.reminders;
-  Option.iter (fun s -> add ("hint: " ^ s)) r.guidance.hint;
-  if final then add (verdict r);
-  Option.iter (fun s -> add ("instruction: " ^ line s)) r.guidance.instruction;
-  Buffer.contents lines
+  List.iter (fun (k, msg) -> add trail ("secondary: " ^ k.code ^ ": " ^ line msg)) r.secondary;
+  List.iter (fun s -> add trail ("reminder: " ^ line s)) r.guidance.reminders;
+  Option.iter (fun s -> add trail ("hint: " ^ s)) r.guidance.hint;
+  if final then add trail (verdict r);
+  Option.iter (fun s -> add trail ("instruction: " ^ line s)) r.guidance.instruction;
+  let body = List.rev !body in
+  Lines
+    {
+      lead = List.rev !lead;
+      body;
+      trail = List.rev !trail;
+      body_lines = List.length body;
+      body_bytes = line_bytes body;
+    }
 
-let render ?(short = false) ?(emergency = false) format r =
-  let envelope = envelope r in
-  let exit_code =
-    match r.error with None -> 0 | Some e -> exit_code e.kind.classification
+(* Local delta. An envelope carrying checked data is written whole by their
+   encoder, so its strings never reach bytes in WTF-8. A paired error uses the
+   same writer, which keeps DEL literal. *)
+let serialize r v =
+  match r.payload with
+  | _ when r.paired -> Ecma.envelope v
+  | Some (Inline { ecma = Some _; _ } | Saved { summary = { ecma = Some _; _ }; _ }) ->
+      Ecma.envelope v
+  | _ -> compact v
+
+let status r = match r.error with None -> 0 | Some e -> exit_code e.kind.classification
+
+(* An emergency reply is the compact JSON envelope on the text channel. *)
+let attempt ?(emergency = false) format r =
+  let sent = envelope r in
+  let status = status r in
+  let printed =
+    if format = Json || emergency then Serialized (serialize r sent ^ "\n")
+    else sections ~short:false r
+  in
+  let length =
+    match printed with
+    | Serialized s -> String.length s
+    | Lines t -> line_bytes t.lead + t.body_bytes + line_bytes t.trail
+    | Composed groups -> List.fold_left (fun n g -> n + line_bytes g) 0 groups
+  in
+  { sent; status; on_stdout = format = Json || status = 0; printed; length }
+
+(* Local delta. A text reply of measured groups. Its envelope, exit and channel
+   come from [r], however its lines were chosen. *)
+let composed r groups length =
+  let status = status r in
+  { sent = envelope r; status; on_stdout = status = 0; printed = Composed groups; length }
+
+let to_result a =
+  let join groups =
+    let b = Buffer.create a.length in
+    List.iter
+      (List.iter (fun s ->
+           Buffer.add_string b s;
+           Buffer.add_char b '\n'))
+      groups;
+    Buffer.contents b
   in
   let data =
-    if format = Json || emergency then compact envelope ^ "\n" else render_text ~short r
+    match a.printed with
+    | Serialized s -> s
+    | Lines t -> join [ t.lead; t.body; t.trail ]
+    | Composed groups -> join groups
   in
-  let stdout, stderr =
-    if format = Json || exit_code = 0 then (data, "") else ("", data)
-  in
-  { stdout; stderr; exit_code; envelope }
+  if a.on_stdout then { stdout = data; stderr = ""; exit_code = a.status; envelope = a.sent }
+  else { stdout = ""; stderr = data; exit_code = a.status; envelope = a.sent }
 
 let measured result = String.length result.stdout + String.length result.stderr
 
-let excess_detail r =
-  r.error <> None
-  && ((List.length (List.filter (( <> ) "") (String.split_on_char '\n' r.primary))
-      + List.length r.issues + List.length r.secondary
-      + match r.error with Some { details = Some _; _ } -> 1 | _ -> 0)
-      > Limits.detail_lines
-     || String.length r.primary + size (obj (diagnostics r)) > Limits.detail_bytes)
+(* Local delta. The body limits of a failure: the command's failure detail
+   allowance in bytes with no line limit, else four lines and 2,048 bytes. *)
+let detail_limits = function
+  | Some bytes -> (max_int, bytes)
+  | None -> (Limits.detail_lines, Limits.detail_bytes)
+
+(* Local delta. Only a text failure exceeds the diagnostic limit: a body over
+   its [detail_limits], or over four original secondary failures. *)
+let detail_overflow ~failure_detail r a =
+  let lines, bytes = detail_limits failure_detail in
+  match a.printed with
+  | Lines t when r.error <> None ->
+      t.body_lines > lines || t.body_bytes > bytes
+      || List.length r.secondary > Limits.detail_lines
+  | _ -> false

@@ -123,7 +123,8 @@ let create ?(description = "") ?(groups = []) ?(flows = []) ?(errors = []) ?docu
       (fun (Command c as command) ->
         let writes, presentation, levels, payload, twin = properties c.action in
         let model =
-          Input.model ~globals ~local:c.input ~levels ~payload ~output:c.output
+          Input.model ~globals ~local:c.input ~path:c.doc.path ~levels ~payload
+            ~output:c.output ~writes ~twin
         in
         let entry = { command; model; writes; presentation; validation = false; twin } in
         if writes then
@@ -142,7 +143,15 @@ let create ?(description = "") ?(groups = []) ?(flows = []) ?(errors = []) ?docu
             [
               {
                 doc = { c.doc with path; summary = "Validate: " ^ c.doc.summary };
-                entry = Some { entry with validation = true; writes = false; twin = None };
+                entry =
+                  Some
+                    {
+                      entry with
+                      model = Input.twin path model;
+                      validation = true;
+                      writes = false;
+                      twin = None;
+                    };
               };
             ]))
       commands
@@ -160,8 +169,8 @@ let create ?(description = "") ?(groups = []) ?(flows = []) ?(errors = []) ?docu
   in
   let shared =
     List.filter Input.shared
-      (Input.model ~globals ~local:(Input.pure ()) ~levels:[] ~payload:None
-         ~output:Bounded)
+      (Input.model ~globals ~local:(Input.pure ()) ~path:"" ~levels:[] ~payload:None
+         ~output:Bounded ~writes:true ~twin:None)
         .flags
   in
   let routing =

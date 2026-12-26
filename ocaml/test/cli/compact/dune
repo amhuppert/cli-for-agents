@@ -1,0 +1,3 @@
+(test
+ (name compact_test)
+ (libraries cli_for_agents yojson))

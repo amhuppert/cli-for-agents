@@ -5,7 +5,7 @@ type kind =
   | Integer of int option * int option
   | Bool
   | Enum of string list
-  | Pattern of string * string * Str.regexp
+  | Pattern of string * string * (string -> bool)
   | Url
   | Id of string
   | File of int
@@ -70,13 +70,17 @@ let enum values =
   List.iter text keys;
   { kind = Enum keys; convert = (fun s -> List.assoc s values) }
 
-let pattern ~description source =
+let matching ~description ~pattern accepts =
   text description;
-  text source;
+  text pattern;
+  { kind = Pattern (pattern, description, accepts); convert = Fun.id }
+
+let pattern ~description source =
   let re =
     try Str.regexp source with Failure _ -> raise (Contract_error "Invalid pattern.")
   in
-  { kind = Pattern (source, description, re); convert = Fun.id }
+  matching ~description ~pattern:source (fun s ->
+      Str.string_match re s 0 && Str.match_end () = String.length s)
 
 let url = { kind = Url; convert = Fun.id }
 
@@ -196,7 +200,7 @@ let accepts kind s =
       | _ -> false)
   | Bool -> s = "true" || s = "false"
   | Enum choices -> List.mem s choices
-  | Pattern (_, _, re) -> Str.string_match re s 0 && Str.match_end () = String.length s
+  | Pattern (_, _, matches) -> matches s
   | Url -> absolute_url s
   | Id _ -> (
       try
@@ -270,6 +274,7 @@ type model = {
   levels : level_info list;
   payload : payload_info option;
   output : output;
+  out_refusal : string;  (* why [--out] is refused where it is not permitted *)
 }
 
 let generated ?(role = Framework) ?(required = false) ?(source = Flag) ?file_max name
@@ -310,7 +315,7 @@ let flags_for_payload p =
     | Some (key, _, desc) ->
         [
           generated ~role:Payload_field ~source:Payload ~file_max:p.max_bytes key desc
-            (String (None, None));
+            (String (None, Some p.max_bytes));
           generated ~role:Payload_field ~source:Payload (key ^ "-file")
             ("Read " ^ key ^ " from a file or stdin (-).")
             (File p.max_bytes);
@@ -343,7 +348,65 @@ let selector_flags levels =
   in
   visit [] levels
 
-let model ~(globals : 'g t) ~(local : 'i t) ~levels ~payload ~output =
+(* Local delta. What [--out] saves, or why it is refused. [writes] and [twin] are the
+   registry's knowledge of the action: every read can export its JSON data, a payload
+   write leaves that to its check, and an export or a planned large result is saved as it
+   is. Parse.select decides whether a destination is permitted. *)
+let destination =
+  " Relative paths resolve inside the artifact directory, which is created when needed; \
+   absolute paths must stay inside it. The parent directory must exist. An existing file \
+   there is replaced."
+
+let twin_out path =
+  ( "With --json, save the JSON data to this file instead of printing it. Text output is \
+     not saved." ^ destination,
+    Printf.sprintf
+      "--out on %S saves JSON data: its text output is bounded and printed inline. Add \
+       --json." path )
+
+let out_flag ~path ~levels ~output ~writes ~twin =
+  let eligible =
+    List.filter (fun l -> l.artifact) levels
+    |> List.map (fun l -> String.concat " " (List.map (( ^ ) "--") l.selectors))
+    |> String.concat " or "
+  in
+  let check =
+    match twin with
+    | Some twin -> Printf.sprintf " Its check %S saves its JSON data with --json." twin
+    | None -> ""
+  in
+  let description =
+    match (output, twin) with
+    | Binary, _ -> "Save the exported bytes to this file." ^ check
+    | Artifact, _ ->
+        "Save the result to this file instead of printing it: its text rendering, or its \
+         JSON data with --json." ^ check
+    | Bounded, Some twin ->
+        Printf.sprintf
+          "Only the check %S accepts --out, with --json: it saves the check's JSON data to \
+           this file." twin
+    | Bounded, None ->
+        "With --json, save the JSON data to this file instead of printing it. "
+        ^ if eligible = "" then "Text output is not saved."
+          else "Text is saved only with " ^ eligible ^ "."
+  in
+  let refusal =
+    if writes then
+      Printf.sprintf
+        "--out is not accepted by %S: a write prints its receipt so its outcome is never \
+         only in a file." path
+      ^ Option.fold ~none:""
+          ~some:(Printf.sprintf " Its check %S accepts --json --out <path>.") twin
+    else
+      Printf.sprintf
+        "--out on %S saves JSON data: its text output is bounded and printed inline. Add \
+         --json%s." path
+        (if eligible = "" then ""
+         else ", or select " ^ eligible ^ " to save that level's text")
+  in
+  (description ^ destination, refusal)
+
+let model ~(globals : 'g t) ~(local : 'i t) ~path ~levels ~payload ~output ~writes ~twin =
   check
     ((not globals.passthrough) && List.for_all (fun d -> d.source = Flag) globals.fields)
     "Globals must be flags.";
@@ -358,14 +421,10 @@ let model ~(globals : 'g t) ~(local : 'i t) ~levels ~payload ~output =
         order (not d.required) tail
   in
   order false args;
+  let out_description, out_refusal = out_flag ~path ~levels ~output ~writes ~twin in
   let out =
-    if output <> Bounded || List.exists (fun l -> l.artifact) levels then
-      [
-        generated "out"
-          "Write inside the artifact directory. The parent must exist. Existing files \
-           must have identical bytes."
-          Destination;
-      ]
+    if output <> Bounded || (not writes) || payload <> None then
+      [ generated "out" out_description Destination ]
     else []
   in
   let flags =
@@ -379,6 +438,12 @@ let model ~(globals : 'g t) ~(local : 'i t) ~levels ~payload ~output =
   check
     (unique (List.map (fun f -> f.desc.name) flags))
     "Duplicate flag or generated flag collision.";
-  { args; flags; passthrough = local.passthrough; payload; output; levels }
+  { args; flags; passthrough = local.passthrough; payload; output; levels; out_refusal }
+
+(* The model of the check that shares its inputs with a payload write. *)
+let twin path m =
+  let description, out_refusal = twin_out path in
+  let flag f = if f.desc.name = "out" then { f with desc = { f.desc with description } } else f in
+  { m with flags = List.map flag m.flags; out_refusal }
 
 let shared f = f.desc.source = Global || (f.role = Framework && f.desc.shape = Bool)

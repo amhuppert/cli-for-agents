@@ -122,11 +122,13 @@ let registry () =
       [ "group"; "go" ];
       [ "group"; "go"; "6" ];
       [ "group"; "go"; "1"; "--full" ];
-      [ "group"; "go"; "1"; "--context"; "--out=x" ];
       [ "group"; "go"; "1"; "--mode=a"; "--mode=b" ];
       [ "group"; "go"; "1"; "--body=x"; "--body-file=-" ];
     ];
   assert (not !loaded);
+  let export = exercise ~host:(Testing.host (Testing.fixture ())) app
+      [ "group"; "go"; "1"; "--context"; "--out=x" ] in
+  assert (export.exit_code = 0);
   let bad = Cli_for_agents.run app [ "unknown"; "--json" ] in
   assert (bad.exit_code = 2 && bad.stderr = "" && contains bad.stdout "KERNEL_USAGE");
   let f = Testing.fixture ~stdin:"éé\n" () in
@@ -504,8 +506,9 @@ let artifacts () =
   assert (field a "contains" = `String "binary" && bytes = "\000\255x");
   List.iter
     (fun path -> assert (code (go [ "big"; "--out=" ^ path ]) = "KERNEL_OUTPUT"))
-    [ "taken"; "../escape"; "/absolute"; "missing/child" ];
-  assert (List.assoc "/artifacts/taken" (Testing.files f) = "old");
+    [ "../escape"; "/absolute"; "missing/child" ];
+  let _, replacement = saved (go [ "big"; "--out=taken" ]) in
+  assert (replacement = Yojson.Basic.to_string (`String big) ^ "\n");
   let write_big =
     Cli_for_agents.command ~context:none ~input:(Input.pure ()) ~examples:(sample [])
       (doc "change" "Write.")
@@ -546,7 +549,8 @@ let artifacts () =
   let a, bytes = saved t in
   assert (
     field a "reason" = `String "diagnostics_exceeded"
-    && (not (contains t.stderr "issue:"))
+    && contains t.stderr "showing the first 4 of 5 lines"
+    && contains t.stderr "issue:"
     && contains bytes "issues")
 
 let references () =

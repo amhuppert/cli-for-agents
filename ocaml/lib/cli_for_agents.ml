@@ -19,6 +19,17 @@ end
 module Guidance = Guidance
 module Host = Host
 include Command
+
+module Ecma = struct
+  type t = Ecma.t
+
+  let encode = Ecma.encode
+  let bytes = Ecma.bytes
+  let data = ecma
+  let structural v = structural (Ecma.encode v)
+  let refuse = paired_refusal
+end
+
 include Registry
 
 let help_node = Help.help_node

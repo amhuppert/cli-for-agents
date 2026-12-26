@@ -23,11 +23,11 @@ let value_json kind =
 let description = function
   | File n -> Printf.sprintf "file or stdin (-), max %d bytes" n
   | Destination -> "output destination"
-  | Enum xs -> "enum, choices: " ^ String.concat ", " xs
+  | Enum xs -> "enum; choices: " ^ String.concat ", " xs
   | Pattern (p, d, _) -> "pattern " ^ p ^ ": " ^ d
   | String (a, b) ->
-      "string" ^ suffix ", minimum length " a ^ suffix ", maximum length " b
-  | Integer (a, b) -> "integer" ^ suffix ", minimum " a ^ suffix ", maximum " b
+      "string" ^ suffix "; minimum length " a ^ suffix "; maximum length " b
+  | Integer (a, b) -> "integer" ^ suffix "; minimum " a ^ suffix "; maximum " b
   | Id d -> d ^ " ID"
   | x -> fst (value x)
 
@@ -39,7 +39,7 @@ let placeholder = function
 let default d = opt "default" (scalar d.shape) d.default
 
 let default_text d =
-  match default d with [] -> "" | (_, v) :: _ -> ", default: " ^ compact v
+  match default d with [] -> "" | (_, v) :: _ -> "; default: " ^ compact v
 
 let flag_source f =
   match f.role with
@@ -80,16 +80,16 @@ let flag_json cli f =
 
 let flag_text cli f =
   let d = f.desc in
-  flag_name d ^ " — " ^ flag_desc cli d ^ " [" ^ flag_source f ^ ", "
+  flag_name d ^ " — " ^ flag_desc cli d ^ " [" ^ flag_source f ^ "; "
   ^ description d.shape
   ^ (match d.file_max with
     | None -> ""
     | Some n ->
-        Printf.sprintf ", alternative: --%s-file, max %d bytes, exclusive with --%s"
+        Printf.sprintf "; alternative: --%s-file, max %d bytes, exclusive with --%s"
           d.name n d.name)
-  ^ (match d.env with None -> "" | Some env -> ", credential fallback: env " ^ env)
-  ^ (if d.required then ", required" else "")
-  ^ (if d.many then ", repeatable" else "")
+  ^ (match d.env with None -> "" | Some env -> "; credential fallback: env " ^ env)
+  ^ (if d.required then "; required" else "")
+  ^ (if d.many then "; repeatable" else "")
   ^ default_text d ^ "]"
 
 let arg_json (d : descriptor) =
@@ -108,7 +108,7 @@ let arg_name (d : descriptor) = d.name ^ if d.many then "..." else ""
 let arg_text (d : descriptor) =
   arg_name d ^ " — " ^ d.description ^ " ("
   ^ (if d.required then "required" else "optional")
-  ^ ", " ^ description d.shape ^ default_text d ^ ")"
+  ^ "; " ^ description d.shape ^ default_text d ^ ")"
 
 let output_name = function
   | Bounded -> "bounded"
@@ -183,9 +183,10 @@ let payload_help cli twin (p : payload_info) =
       | Some (k, f, _) ->
           [
             Printf.sprintf
-              "Supply --file, --%s or --%s-file. Either text form can accompany --file. \
-               Text becomes field %s, which must be absent from the file. Raw text and \
-               combined payloads are limited to %d bytes."
+              "Supply --file, or one of --%s and --%s-file, or --file with one of them. Text \
+               is preserved literally as field %s; maximum %d UTF-8 bytes before JSON \
+               wrapping. With --file, the file's JSON object must not carry that field, and \
+               the two together stay within the payload limit."
               k k
               (compact (str f))
               p.max_bytes;

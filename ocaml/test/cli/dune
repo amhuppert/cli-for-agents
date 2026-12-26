@@ -1,0 +1,3 @@
+(test
+ (name cli)
+ (libraries cli_for_agents yojson unix))

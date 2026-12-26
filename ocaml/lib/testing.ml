@@ -18,34 +18,46 @@ let fixture ?(files = []) ?(directories = []) ?(stdin = "") () =
   and contents = Hashtbl.create 16
   and dirs = Hashtbl.create 16 in
   let log kind path = calls := (kind ^ " " ^ path) :: !calls in
-  let canonical = Host.resolve ~cwd:"/" ~link:(fun _ -> None) in
+  (* Initial paths and reads keep their earlier spelling. *)
+  let resolve = Host.resolve ~cwd:"/" ~link:(fun _ -> None) in
   let kind p =
+    let p = Host.trim p in
     if Hashtbl.mem dirs p then Host.Directory
     else if Hashtbl.mem contents p then File
     else Missing
   in
   let rec mkdir p =
+    let p = Host.trim p in
     if kind p = Host.File then raise (Unix.Unix_error (Unix.ENOTDIR, "mkdir", p))
     else if kind p <> Directory then (
       if p <> "/" then mkdir (Filename.dirname p);
       Hashtbl.replace dirs p ())
   in
   mkdir "/";
-  List.iter (fun p -> mkdir (canonical p)) directories;
+  List.iter (fun p -> mkdir (resolve p)) directories;
   List.iter
     (fun (p, v) ->
-      let p = canonical p in
+      let p = resolve p in
       mkdir (Filename.dirname p);
       check (kind p = Missing) "Duplicate fixture.";
       Hashtbl.add contents p v)
     files;
+  (* Local delta. The host walks the fixture's actual entries like the Unix
+     host, without links or disk access. *)
+  let canonical p =
+    if p = "" then raise (Unix.Unix_error (Unix.ENOENT, "realpath", p));
+    Host.walk ~cwd:"/" ~real:Fun.id
+      ~lookup:(fun p ->
+        match kind p with Host.Directory -> Host.Dir | File -> Nondir | _ -> Absent)
+      p
+  in
   let read_file ~cancelled ~max_bytes path =
     Host.check_cancelled cancelled;
     log "read" path;
     let s =
       if path = "-" then stdin
       else
-        let p = canonical path in
+        let p = resolve path in
         match Hashtbl.find_opt contents p with
         | Some s -> s
         | None ->
@@ -58,12 +70,17 @@ let fixture ?(files = []) ?(directories = []) ?(stdin = "") () =
   in
   let publish ~replace p content =
     log "write" p;
-    if kind (Filename.dirname p) <> Directory || kind p = Directory then
-      raise Host.Collision;
-    (match Hashtbl.find_opt contents p with
-    | Some old when (not replace) && old <> content -> raise Host.Collision
-    | _ -> ());
-    Hashtbl.replace contents p content
+    let parent = Filename.dirname p in
+    if String.ends_with ~suffix:"/" p then raise (Unix.Unix_error (Unix.EISDIR, "open", p));
+    (match kind parent with
+    | Host.Directory -> ()
+    | Missing -> raise (Unix.Unix_error (Unix.ENOENT, "stat", parent))
+    | _ -> raise (Unix.Unix_error (Unix.ENOTDIR, "stat", parent)));
+    match (kind p, Hashtbl.find_opt contents p) with
+    | Host.Directory, _ when replace -> raise (Unix.Unix_error (Unix.EISDIR, "rename", p))
+    | Directory, _ -> raise Host.Collision
+    | _, Some old when (not replace) && old <> content -> raise Host.Collision
+    | _ -> Hashtbl.replace contents p content
   in
   let host =
     {
@@ -448,7 +465,8 @@ let contract_fixtures (cli : _ Registry.cli) =
                    ok ~guidance:(Guidance.instruction ~owner:"operation" msg) (json `Null)
                  ))))
     in
-    let f = fixture ~files:[ ("/artifacts/taken", "other") ] () in
+    (* An explicit export replaces a file but cannot replace a directory. *)
+    let f = fixture ~directories:[ "/artifacts/taken" ] () in
     (pair ~host:f.host app [ "inspect"; "--out=taken" ], Acknowledged refs, msg)
   in
   { offline_paths; schema_issues; conflict; page; shell; unicode; recovery }

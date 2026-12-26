@@ -26,10 +26,10 @@ ln -s ../missing .notebook-output/dangling
 if "$notebook" note show n1 --out=dangling >out 2>err; then exit 1; fi
 test ! -e missing
 printf 'unrelated' >.notebook-output/taken
-if "$notebook" note show n1 --out=taken --json >out 2>err; then exit 1; fi
+"$notebook" note show n1 --out=taken --json >out 2>err
 test ! -s err
-grep -q KERNEL_OUTPUT out
-test "$(cat .notebook-output/taken)" = unrelated
+grep -q explicit_out out
+cmp .notebook-output/taken <(printf '{"id":"n1","text":"A note"}\n')
 if "$notebook" note show >out 2>err; then exit 1; else test $? = 2; fi
 grep -q KERNEL_USAGE err
 if "$notebook" note show n1 --root=missing --json >out; then exit 1; else test $? = 3; fi

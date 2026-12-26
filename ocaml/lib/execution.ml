@@ -4,7 +4,7 @@ open Registry
 
 (* Local sources are resolved together, before the lazy decoder or app.
    Only the verified origin, never the content, can enter a replay. *)
-let location (d : Input.descriptor) path =
+let label (d : Input.descriptor) =
   let key =
     match d.source with
     | Argument -> "Argument <" ^ d.name ^ ">"
@@ -14,16 +14,38 @@ let location (d : Input.descriptor) path =
         ^ " --" ^ d.name
         ^ if d.file_max = None then "" else "-file"
   in
-  if d.secret then "Secret " ^ key
-  else
-    let path = if path = "-" then "stdin" else compact (str path) in
-    bounded (key ^ " " ^ path) (key ^ " (path omitted)")
+  if d.secret then "Secret " ^ key else key
 
-let file_text host cancel (d, n, path) =
+(* Local delta. The cause names only these errnos. The Unix host's synthetic EINVAL for a
+   non-regular file and every other failure keep the generic cause. *)
+let read_cause exn =
+  let generic code =
+    "file read failed" ^ code ^ "; check that it is a readable regular file."
+  in
+  match exn with
+  | Unix.Unix_error (Unix.ENOENT, _, _) -> "file does not exist."
+  | Unix.Unix_error (Unix.EISDIR, _, _) -> "path is a directory, not a file."
+  | Unix.Unix_error (Unix.ENOTDIR, _, _) -> "a parent path component is not a directory."
+  | Unix.Unix_error ((Unix.EACCES | Unix.EPERM), _, _) -> "OS denied read access."
+  | Unix.Unix_error (Unix.ENAMETOOLONG, _, _) -> generic " (ENAMETOOLONG)"
+  | Unix.Unix_error (Unix.ELOOP, _, _) -> generic " (ELOOP)"
+  | Unix.Unix_error (Unix.ENXIO, _, _) -> generic " (ENXIO)"
+  | _ -> generic ""
+
+let file_text host cancel ((d : Input.descriptor), n, path) =
   Host.check_cancelled cancel;
-  let fail msg reason =
-    let why = bounded (location d path ^ " " ^ reason) msg in
-    fail_input ~why msg
+  let fail msg cause =
+    let label = label d in
+    let why =
+      if d.secret then label ^ " " ^ cause
+      else if path = "-" then label ^ " stdin " ^ cause
+      else
+        Path_reason.reason
+          (fun q -> label ^ " " ^ q path ^ " " ^ cause)
+          ~bare:(label ^ " " ^ cause)
+          ~overflow:(label ^ " " ^ cause ^ " Its path exceeds the diagnostic limit.")
+    in
+    fail_input ~why:(bounded why msg) msg
   in
   let overflow () =
     fail "Input file exceeds its byte limit."
@@ -33,26 +55,20 @@ let file_text host cancel (d, n, path) =
     try host.Host.read_file ~cancelled:cancel ~max_bytes:n path with
     | Host.Too_large -> overflow ()
     | Host.Cancelled -> raise Host.Cancelled
-    | exn ->
-        let reason =
-          match exn with
-          | Unix.Unix_error (Unix.ENOENT, _, _) -> "file does not exist."
-          | Unix.Unix_error (Unix.EISDIR, _, _) -> "path is a directory."
-          | Unix.Unix_error ((Unix.EACCES | Unix.EPERM), _, _) -> "OS denied read access."
-          | Unix.Unix_error (Unix.ENOTDIR, _, _) ->
-              "a parent component is not a directory."
-          | _ -> "check file type and permissions."
-        in
-        fail "Input file could not be read." ("could not be read: " ^ reason)
+    | exn -> fail "Input file could not be read." ("could not be read: " ^ read_cause exn)
   in
   Host.check_cancelled cancel;
   if String.length s > n then overflow ();
   if not (String.is_valid_utf_8 s) then
     fail "Input is not valid UTF-8." "is not valid UTF-8 text.";
-  if d.file_max <> None && not (Input.accepts d.shape s) then
-    fail "Input file value is invalid."
-      (Printf.sprintf "expected %s, measured length %d." (Input.expected d.shape)
-         (Input.length s));
+  (* Local delta. A string file alternative keeps literal text, including NUL,
+     subject only to its declared UTF-16 length. *)
+  (match (d.file_max, d.shape) with
+  | Some _, Input.String (lo, hi) when not (Input.within lo hi (Input.length s)) ->
+      fail "Input file value is invalid."
+        (Printf.sprintf "expected %s, measured length %d." (Input.expected d.shape)
+           (Input.length s))
+  | _ -> ());
   s
 
 let materialize (s : Parse.selection) host env cancel secrets =
@@ -116,10 +132,10 @@ let payload_data (p : Input.payload_info) get origins =
         Option.map (fun x -> (key, str x)) value)
   in
   match (parsed, raw, extra) with
-  | Some v, Some s, None -> (v, s)
+  | Some v, Some s, None -> (v, s, false)
   | None, None, Some pair ->
       let v = obj [ pair ] in
-      (v, compact v)
+      (v, compact v, false)
   | Some (`Assoc xs), _, Some ((key, _) as pair) ->
       if List.mem_assoc key xs then
         fail_input
@@ -132,7 +148,7 @@ let payload_data (p : Input.payload_info) get origins =
       let bytes = compact v in
       if String.length bytes > p.max_bytes then
         fail_input "Combined payload exceeds its byte limit.";
-      (v, bytes)
+      (v, bytes, true)
   | Some _, _, Some _ ->
       fail_input "Payload file must be an object to accept a text input."
   | _ -> fail_input "Missing payload."
@@ -178,14 +194,16 @@ let thrown secrets exn =
           @ opt "message" str message) );
     ]
 
-let decode p (value, bytes) =
+let decode p (value, bytes, combined) =
   let f = Lazy.force p.decode in
   let result = try f value with _ -> fail_input "Payload decoder failed." in
   match result with
   | Ok x -> (x, bytes)
   | Error [] ->
       raise (Contract_error "A refusing decoder must supply at least one issue.")
-  | Error issues -> raise (Refused (diagnostic ~issues input))
+  | Error issues ->
+      let why = if combined then p.combined_why else None in
+      raise (Refused (diagnostic ?why ~issues input))
 
 let reader selected readers =
   Lazy.force
@@ -236,7 +254,9 @@ let bind ~command_path ~validation ~selected ~operation action request args get 
             | None ->
                 ok ?guidance:p.meta.authored
                   ~outcome:(Option.value ~default:(outcome "valid") p.meta.outcome)
-                  (json
+                  (data
+                     ?text:(Option.map Fun.const p.shown)
+                     Fun.id
                      (obj
                         ([ ("valid", `Bool true); ("payloadHash", str digest) ]
                         @ opt "preview" Fun.id p.preview)))
@@ -275,7 +295,8 @@ let check_reply cli model result =
         check (List.mem r.error.kind cli.catalog) "Unregistered error.";
         r.extra
   in
-  Option.iter (fun d -> check_json d.body) data;
+  (* Local delta. Checked data were validated by their constructor. *)
+  Option.iter (fun d -> if Option.is_none d.ecma then check_json d.body) data;
   result
 
 let execute (cli : _ cli) host env cancel emit e (s : Parse.selection) =

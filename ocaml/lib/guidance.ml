@@ -30,11 +30,21 @@ let rule ?evidence ~id ~commands decide =
   List.iter command_path commands;
   { id; commands; evidence; decide }
 
+(* The compact JSON array [{"ruleId":id,"text":text}, ...], without priority or
+   evidence. A candidate must fit alone and the selected set must fit together, both by
+   this measurement. The response itself carries only the text strings. *)
+let fit reminders =
+  size
+    (`List
+      (List.map (fun (id, msg) -> obj [ ("ruleId", str id); ("text", str msg) ]) reminders))
+  <= Limits.reminders
+
 let reminder ?evidence ~id ~commands ~priority f =
   rule ?evidence ~id ~commands (fun s ->
       Option.map
         (fun msg ->
           text msg;
+          check (fit [ (id, msg) ]) "Serialized JSON exceeds its byte limit.";
           Reminder (priority, msg))
         (f s))
 
@@ -164,17 +174,10 @@ let select ~executable ~command ~valid ~on_conflict ~authored ~fallback batch =
          []
   in
   let reminders =
-    if
-      size
-        (`List
-           (List.map
-              (fun (id, msg) -> obj [ ("ruleId", str id); ("text", str msg) ])
-              reminders))
-      > Limits.reminders
-    then (
+    if fit reminders then List.map snd reminders
+    else (
       invalid "Selected reminders exceed their combined protocol limit.";
       [])
-    else List.map snd reminders
   in
   let instruction, conflict =
     match List.sort_uniq compare (List.map fst !required) with

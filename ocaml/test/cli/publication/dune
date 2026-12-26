@@ -1,0 +1,3 @@
+(test
+ (name publication_test)
+ (libraries cli_for_agents digestif unix yojson))
