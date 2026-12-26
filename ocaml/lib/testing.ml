@@ -192,6 +192,9 @@ type spill = {
   saved : string;
 }
 
+type default_run = { path : string; default : pair }
+type default_level = { runs : default_run list; unverified : string list }
+
 type fixtures = {
   offline_paths : unit -> observation list;
   schema_issues : unit -> pair * issue list;
@@ -200,6 +203,7 @@ type fixtures = {
   shell : unit -> observation * string * read invocation;
   unicode : unit -> spill;
   recovery : unit -> pair * operation * string;
+  default_level : unit -> default_level;
 }
 
 let contract_tests (cli : _ Registry.cli) fixtures =
@@ -326,6 +330,90 @@ let contract_tests (cli : _ Registry.cli) fixtures =
       && contains pair.as_text.output.stderr (effect_name operation))
       "Lost recovery after delivery failure."
   in
+  let default_level () =
+    let { runs; unverified } = fixtures.default_level () in
+    let entries =
+      List.filter_map
+        (fun (n : _ Registry.node) -> Option.map (fun e -> (n.doc.path, e)) n.entry)
+        cli.nodes
+    in
+    (* Query defaults with a declared output policy are eligible to publish artifacts. *)
+    let queries =
+      List.filter_map
+        (fun (path, (e : _ Registry.entry)) ->
+          let (Command.Command c) = e.command in
+          if e.presentation = Command.Query && c.output = Command.Bounded then Some path
+          else None)
+        entries
+      |> List.sort compare
+    in
+    let quoted s = compact (str s) in
+    let covered = List.map (fun r -> r.path) runs in
+    check (unique covered) "Duplicate worst-case run.";
+    List.iter
+      (fun { path; default } ->
+        let e =
+          match List.assoc_opt path entries with
+          | Some e -> e
+          | None -> raise (Contract_error ("Unknown command " ^ quoted path ^ "."))
+        in
+        let (Command.Command c) = e.command in
+        let max_bytes = Option.value ~default:cli.max_bytes c.max_bytes in
+        List.iter
+          (fun (format, o) ->
+            let label = quoted path ^ " " ^ format ^ " output" in
+            let event = Wire.fields in
+            let resolved =
+              match events "command.resolve" o with e :: _ -> event e | [] -> []
+            in
+            check
+              (resolved = [] || Wire.word resolved "format" = format)
+              (label ^ " is not a " ^ format ^ " run.");
+            (* Credit only the named leaf at its default selection: no level, no other
+               path. The first resolved leaf is the invocation itself. *)
+            let selected =
+              List.assoc_opt "commandPath" resolved = Some (str path)
+              && not (List.mem_assoc "level" resolved)
+            and loaded =
+              List.exists
+                (fun e -> Wire.word (event e) "commandPath" = c.doc.path)
+                (events "handler.load" o)
+            in
+            check (selected && loaded)
+              (label ^ " did not run " ^ quoted path ^ " at its default selection.");
+            List.iter
+              (fun e ->
+                let size key = compact (Wire.get (event e) key) in
+                raise
+                  (Contract_error
+                     (label ^ " spilled at its default level: " ^ size "inlineBytes"
+                    ^ " bytes exceeds the " ^ size "maxBytes" ^ "-byte budget.")))
+              (events "output.spill" o);
+            check (o.output.exit_code = 0)
+              (Printf.sprintf "%s failed with exit %d; a worst-case run succeeds." label
+                 o.output.exit_code);
+            check
+              (get (get o.output.envelope "payload") "kind" = str "inline")
+              (label ^ " wrote an artifact instead of staying inline.");
+            expect_bounded ~max_bytes o.output)
+          [ ("text", default.as_text); ("json", default.as_json) ])
+      runs;
+    check (unique unverified) "Duplicate unverified entry.";
+    List.iter
+      (fun path ->
+        check
+          (List.mem path queries && not (List.mem path covered))
+          ("Stale unverified entry " ^ quoted path ^ "."))
+      unverified;
+    let missing =
+      List.filter (fun p -> not (List.mem p covered || List.mem p unverified)) queries
+    in
+    check (missing = [])
+      ("No worst-case run for query commands "
+      ^ compact (strings missing)
+      ^ ". Supply one run per query command, or list it under unverified in your own \
+         test file.")
+  in
   [
     ("offline-paths", offline);
     ("schema-issue-survival", schema);
@@ -334,6 +422,7 @@ let contract_tests (cli : _ Registry.cli) fixtures =
     ("shell-safe-references", shell);
     ("unicode-spill", unicode);
     ("operation-recovery", recovery);
+    ("default-level-inline", default_level);
   ]
 
 let contract_fixtures (cli : _ Registry.cli) =
@@ -470,4 +559,5 @@ let contract_fixtures (cli : _ Registry.cli) =
     let f = fixture ~directories:[ "/artifacts/taken" ] () in
     (pair ~host:f.host app [ "inspect"; "--out=taken" ], Acknowledged refs, msg)
   in
-  { offline_paths; schema_issues; conflict; page; shell; unicode; recovery }
+  let default_level () = { runs = []; unverified = [] } in
+  { offline_paths; schema_issues; conflict; page; shell; unicode; recovery; default_level }

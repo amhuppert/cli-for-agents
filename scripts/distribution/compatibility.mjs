@@ -6,7 +6,7 @@ import { resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
-export const caseNames = ['offline-paths', 'schema-issue-survival', 'single-guidance-arbitration', 'unknown-totals', 'shell-safe-references', 'unicode-spill', 'operation-recovery'];
+export const caseNames = ['offline-paths', 'schema-issue-survival', 'single-guidance-arbitration', 'unknown-totals', 'shell-safe-references', 'unicode-spill', 'operation-recovery', 'default-level-inline'];
 export const node20Prefix = fileURLToPath(new URL('../../.cc/temp/node20/', import.meta.url));
 const major = text => text.replace(/^v/, '').split('.')[0];
 

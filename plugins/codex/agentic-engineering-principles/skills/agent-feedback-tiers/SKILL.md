@@ -23,7 +23,7 @@ Command output (both text mode and the `--json` envelope alongside `error`/`issu
 | Reminders | `reminders?: string[]` | Binding invariants while work continues | Keep true ("workflow halted", "2 of 5 iterations left"); not an immediate action |
 | Instruction | `instruction?: string` | Mandatory immediate protocol step | Obey before anything else ("end your turn now") |
 
-**Tier misuse is a review-blocking defect.** Never place load-bearing protocol (stop conditions, halt reasons, end-turn directives) in `hint`, and never place immediate actions (`"run the tests now"`) in `reminders`. Avoid collapsing tiers into a single `messages[]` array with severity levels; if `hint` ever carries required actions, agents can no longer safely skim it.
+**A lost verdict, a lost recovery step, or an instruction made optional is a defect;** the placement or wording of an accurate hint is judged by its effect on the caller. Never place load-bearing protocol (stop conditions, halt reasons, end-turn directives) in `hint`, and never place immediate actions (`"run the tests now"`) in `reminders`. Avoid collapsing tiers into a single `messages[]` array with severity levels; if `hint` ever carries required actions, agents can no longer safely skim it.
 
 ## Truncation-safe render order
 

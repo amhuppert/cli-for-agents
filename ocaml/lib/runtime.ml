@@ -14,6 +14,8 @@ module Spill = struct
   }
 end
 
+let format_name = function Json -> "json" | Text -> "text"
+
 let valid_budget cli = safe_int cli.max_bytes && cli.max_bytes >= Limits.minimum_output
 let budget_message = "Output budget must be a safe integer of at least 8192 bytes."
 
@@ -47,7 +49,15 @@ let respond ?on_spill ~host ~env ~cancelled ~emit ~format ~budget cli
           None,
           false,
           None )
-    | Run ((_, e), s) ->
+    | Run ((n, e), s) ->
+        emit
+          (obj
+             ([
+                ("type", str "command.resolve");
+                ("commandPath", str n.doc.path);
+                ("format", str (format_name format));
+              ]
+             @ opt "level" str s.level));
         let done_ = Execution.execute cli host env cancelled emit e s in
         let fallback =
           if e.validation && Result.is_ok done_.report.result then fallback cli e s
@@ -66,19 +76,32 @@ let respond ?on_spill ~host ~env ~cancelled ~emit ~format ~budget cli
     Delivery.deliver ~host ~cancel:cancelled ~format ~budget ~policy:done_.policy ~out
       ~level ~failure_detail response
   in
-  (match (on_spill, route) with
-  | Some notify, Run ((n, e), s)
+  (match route with
+  | Run ((n, e), s)
     when inline_bytes > budget && response.binary = None && s.out = None
          && not (planned e s) -> (
+      (* The testkit observes every such spill, with or without [on_spill]. *)
+      emit
+        (obj
+           ([ ("type", str "output.spill"); ("commandPath", str n.doc.path) ]
+           @ opt "level" str s.level
+           @ [
+               ("format", str (format_name format));
+               ("inlineBytes", `Int inline_bytes);
+               ("maxBytes", `Int budget);
+             ]));
       try
-        notify
-          {
-            Spill.command_path = n.doc.path;
-            level = s.level;
-            format;
-            inline_bytes;
-            max_bytes = budget;
-          }
+        Option.iter
+          (fun notify ->
+            notify
+              {
+                Spill.command_path = n.doc.path;
+                level = s.level;
+                format;
+                inline_bytes;
+                max_bytes = budget;
+              })
+          on_spill
       with _ -> ())
   | _ -> ());
   result

@@ -25,6 +25,20 @@ cli-for-agents#3 and [#4](#after-cli-for-agents4) follow the current changes.
 - If you supply your own filesystem host, implement the
   [publication contract](../../src/runtime/index.ts) for automatic and explicit
   destinations. Run the consumer's command and artifact tests after refreshing.
+- Supply the eighth contract fixture, `default-level-inline`. A consumer with its
+  own fixture object fails to compile until it adds one. One that uses
+  `createContractFixtures` gets a failing case naming every query command with no
+  worst-case run. Give one run per query at its default selection, or list commands
+  under `unverified` in your own test file and shrink that list. In OCaml, set the
+  `default_level` field of `Testing.fixtures`.
+- To save a check's data, pass `--json --out <path>`. A check no longer accepts a
+  text destination because its write exports a file, and its help no longer reports
+  that export.
+
+`fitPage({ items, total, more, reveal, detail, text, budget })` cuts a candidate
+page by its rendered bytes, reserving room for the continuation, and withholds a
+row too large for any page behind its `detail` read. Use it for list commands that
+fill a page by row count.
 
 ## Refresh the snapshot
 

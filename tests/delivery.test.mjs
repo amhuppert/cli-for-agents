@@ -32,7 +32,7 @@ test("UTF-8 and JSON escaping thresholds distinguish one byte around the floor",
   }
 });
 
-import { commandsFor, defineErrors, invocation, recoveryFacts } from "cli-for-agents";
+import { commandsFor, defineErrors, invocation, isReservedLabelLine, printedTextBytes, recoveryFacts } from "cli-for-agents";
 import { createCli, decodeEnvelope } from "cli-for-agents/runtime";
 import { createTestHost } from "cli-for-agents/testing";
 import { instruction } from "cli-for-agents/guidance";
@@ -746,4 +746,22 @@ test("selected artifact levels, explicit exports and binary output skip excerpts
     assert.match(result.stdout, /^artifact: /m);
     if (extra.artifactLevel) assert.ok(result.stdout.startsWith(notice({ format: "text", inlineBytes: 9001, maxBytes: 8192 })));
   }
+});
+test("public printedTextBytes counts the primary exactly as delivered, including its final newline", async () => {
+  for (const text of ["😀\n\n  HiNt: café\noutcome: ok  \n\n", "plain", "", " \n  "]) {
+    const printed = await deliver(await response({ text }), options("text"));
+    assert.equal(printed.exitCode, 0);
+    assert.equal(printedTextBytes(text), Buffer.byteLength(printed.stdout), JSON.stringify(text));
+  }
+});
+test("the public reserved-label predicate agrees with delivery on individual lines", async () => {
+  for (const [line, reserved] of [
+    ["  HiNt: inspect", true], ["\u00a0doctor argv: []", true], ["continuation argv: []", true],
+    ["artifact: file", true], ["| reminder: quoted", false], ["body hint: prose", false], ["noticeboard: ok", false],
+  ]) {
+    assert.equal(isReservedLabelLine(line), reserved, line);
+    const printed = await deliver(await response({ text: "\n" + line }), options("text"));
+    assert.equal(printed.stdout, "\n" + (reserved ? "| " : "") + line + "\n");
+  }
+  assert.equal(isReservedLabelLine("\nissue: on a later line"), false);
 });

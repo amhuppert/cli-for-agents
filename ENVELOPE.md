@@ -19,7 +19,7 @@ the product, not overhead.
 | Lifetime | Seconds per invocation; nothing in the kernel is long-running. Durable state belongs to the application. Artifacts the kernel writes are regenerable output, not a system of record; the kernel creates the configured artifact directory on demand, when a response needs one. |
 | Failure cost | A rerun, plus the author's time and the author's own data — no other person's data, no money (assumed). The exception is a built CLI that mutates remote state, where a write can end in a genuinely unknown outcome; that is what the applied/not_applied/unknown effect model is for. |
 | Compatibility | TypeScript projects such as book-ingest import private yalc snapshots. Command Center pins the OCaml package by Git commit. They are owner-controlled: the author migrates them in the rollout that follows a breaking change, with no compatibility promise. On-disk formats the kernel owns — artifacts and generated reference blocks — are read only by this code. |
-| Scale | One person's data. Responses are bounded at 32,768 serialized UTF-8 bytes by default; anything larger spills to an artifact or pages with a read continuation. |
+| Scale | One person's data. Responses are bounded at 32,768 serialized UTF-8 bytes by default; anything larger spills to an artifact (text keeps a bounded excerpt inline) or pages with a read continuation. |
 
 ## Outside the envelope
 

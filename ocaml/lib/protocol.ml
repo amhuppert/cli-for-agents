@@ -15,6 +15,7 @@ module Limits = struct
   let payload_examples = 4096
   let detail_lines = 4
   let detail_bytes = 2048
+  let page_reserve = 4096
 end
 
 let check ok message = if not ok then raise (Contract_error message)
@@ -298,17 +299,13 @@ let render_invocation ~executable r =
   in
   String.concat " " (quote ~force executable :: List.map (fun s -> quote s) (argv r))
 
-let page ?total ?more items =
+let page_json ?total ?more items =
   let returned = List.length items in
   let total =
     match total with
     | None -> obj [ ("kind", str "unknown") ]
-    | Some n ->
-        natural n;
-        check (n >= returned && (more = None || n > returned)) "Inconsistent page total.";
-        obj [ ("kind", str "known"); ("count", `Int n) ]
+    | Some n -> obj [ ("kind", str "known"); ("count", `Int n) ]
   in
-  List.iter check_json items;
   obj
     [
       ("items", `List items);
@@ -321,6 +318,16 @@ let page ?total ?more items =
            ]
           @ opt "reveal" invocation_json more) );
     ]
+
+let page ?total ?more items =
+  let returned = List.length items in
+  Option.iter
+    (fun n ->
+      natural n;
+      check (n >= returned && (more = None || n > returned)) "Inconsistent page total.")
+    total;
+  List.iter check_json items;
+  page_json ?total ?more items
 
 let elide ~max_bytes ~reveal value =
   natural max_bytes;

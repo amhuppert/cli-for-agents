@@ -31,7 +31,7 @@ test('consumer builds into exactly one executable ESM file', async () => {
     for (const runtime of compatibility.runtimes) {
       assert.equal(runtime.status, 'passed');
       assert.equal(runtime.runs.length, 14);
-      assert.equal(runtime.runs.filter(run => run.passed?.length === 7).length, 2);
+      assert.equal(runtime.runs.filter(run => run.passed?.length === 8).length, 2);
     }
     await writeFile('.cc/temp/distribution/compatibility.json', JSON.stringify(compatibility, null, 2) + '\n');
     const direct = child(executable, ['inspect', '--json'], { cwd: isolated });

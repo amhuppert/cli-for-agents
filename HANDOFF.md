@@ -49,7 +49,7 @@ proposed API spellings are historical.
 - `scripts/prepack.mjs`: rebuilds `dist` from source before every pack or yalc
   publication; `tests/packaging.test.mjs` proves it against real archives.
 - `src/testing`: runner-neutral contract cases and observations of real `runCli`.
-  Domain consumers supply all seven fixture callbacks to prove their own services.
+  Domain consumers supply all eight fixture callbacks to prove their own services.
 
 The four supported package paths are root, `/runtime`, `/guidance` and `/testing`.
 `examples/notebook` retains intentional compile-only stubs; executable evidence

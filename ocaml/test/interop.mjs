@@ -93,6 +93,9 @@ const cases = [
   ['binary', '--out=taken'], ['planned', '--out=export'],
   ...['taken', 'link', 'escape', 'taken/child', 'missing/child', '../escape', '.', 'a'.repeat(64) + '-file',
     'A'.repeat(64) + '-file', '🌍'.repeat(180)].map(path => ['status', '--out=' + path]),
+  ['labels'], ...['pages', 'audit'].flatMap(path => [[path], ...[4, 5, 6, 11, 38, 40].map(from => [path, '--from=' + from])]),
+  ['stamp', '--help'], ['stamp-check', '--help'], ['stamp-check', '--file=payload.json'],
+  ['stamp-check', '--file=payload.json', '--out=check'], ['stamp', '--file=payload.json', '--out=copy'], ['stamp', '--file=payload.json'],
   ['pressure'], ['pressure', '--out=missing/x.json'], ['crowded'], ['crowded', '--full'],
   ...input.cases
 ]
@@ -181,6 +184,14 @@ try {
   assert.equal(exported.exitCode, 0)
   assert.equal(exported.stdout, override.stdout)
   assert.deepEqual(files(), expected)
+
+  // Agreement alone would pass if both checks inherited their write's binary export.
+  reset()
+  const before = files()
+  const check = processRun(peer, ['stamp-check', '--file=payload.json', '--out=check'])
+  assert.equal(check.exitCode, 2, 'a check refuses a text destination')
+  assert.match(check.stderr, /--out on "stamp-check" saves JSON data/)
+  assert.deepEqual(files(), before)
 
   const reference = processRun(peer, ['reference'])
   assert.equal(reference.status, 0, reference.stderr)

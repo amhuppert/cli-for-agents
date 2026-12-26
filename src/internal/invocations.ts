@@ -2,7 +2,7 @@ import type { Command, Invocation } from "../commands.js";
 import type { Hint } from "../guidance/index.js";
 import { hint } from "../guidance/index.js";
 import { commandData } from "./declarations.js";
-import { checkCaller, scalar } from "./input-model.js";
+import { checkCaller, scalar, inputModel } from "./input-model.js";
 import type { Flag } from "../input.js";
 import type { ParsedInvocation, Registry } from "./registry.js";
 import { rebindInvocation, resolve } from "./registry.js";
@@ -15,7 +15,8 @@ export function makeInvocation(command: Pick<Command, "spec" | "globalFlags">, i
   const spec = data.model.spec;
   if (validation && (spec.effects !== "write" || !spec.payload)) throw new TypeError("Command has no validation twin.");
   const caller = frozenJson(input);
-  const checked = checkCaller(data.model, caller, true);
+  const model = validation ? inputModel(spec, command.globalFlags, true) : data.model;
+  const checked = checkCaller(model, caller, true);
   const flags: Record<string, string | number | boolean | readonly (string | number)[]> = { ...(caller as { flags?: Invocation["flags"] }).flags };
   if (checked.file !== undefined) flags["file"] = checked.file;
   if (checked.out !== undefined) flags["out"] = checked.out;

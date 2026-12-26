@@ -10,14 +10,14 @@ signatures are canonical; deep source/dist imports are not supported.
 
 ## Public boundary
 
-The package has four export paths, 41 function exports and two constant objects.
+The package has four export paths, 44 function exports and two constant objects.
 The [complete value/type/owner inventory](../implementation/api-inventory.md)
 is reconciled with built ESM. Private brands appear in declarations for checking,
 but their key and stamping mechanisms have no public export.
 
 | Import | Implemented values |
 | --- | --- |
-| `cli-for-agents` | `commandsFor`, `matching`, `defineGroup`, `defineFlow`, `invocation`, `validationInvocation`, `runner`, `writeRunner`, `payloadRead`, `mutation`, `defineErrors`, `recoveryFacts`, `page`, `elide`, `binaryArtifact`, `bytes`, `count`, `milliseconds`, `id`; constants `kernelErrors`, `protocolLimits` |
+| `cli-for-agents` | `commandsFor`, `matching`, `defineGroup`, `defineFlow`, `invocation`, `validationInvocation`, `runner`, `writeRunner`, `payloadRead`, `mutation`, `defineErrors`, `recoveryFacts`, `page`, `fitPage`, `printedTextBytes`, `isReservedLabelLine`, `elide`, `binaryArtifact`, `bytes`, `count`, `milliseconds`, `id`; constants `kernelErrors`, `protocolLimits` |
 | `cli-for-agents/runtime` | `createCli`, `runCli`, `main`, `nodeHost`, `helpNode`, `commandReference`, `validateReferences`, `writeCommandReference`, `decodeEnvelope`, `renderInvocation` |
 | `cli-for-agents/guidance` | `hint`, `instruction`, `defineReminderRule`, `defineSteering`, `evaluateGuidance` |
 | `cli-for-agents/testing` | `createTestHost`, `runForTest`, `contractTests`, `createContractFixtures`, `expectBounded`, `expectLazy`, `expectDisclosureParity` |
@@ -90,7 +90,7 @@ Caller inputs and handler inputs are distinct:
   checks accept `--json --out <path>` at any level. Text exports require
   `output: "artifact-eligible"` on the command or selected level. Binary
   commands always export. A bounded payload write refuses a destination and
-  names its check. Offline help and version responses refuse destinations too.
+  names its check. A check never inherits its write's export. Offline help and version responses refuse destinations too.
 - `invocation` checks exact caller inputs and preserves argument token boundaries.
   Secret flags are excluded; only a declared credential environment fallback makes
   omission runnable. `validationInvocation` targets the generated read-only twin.
@@ -209,7 +209,7 @@ values, including resolved credentials and their trimmed forms, are replaced by
 an application's exception message is printed, so do not put secrets in exception
 messages. Cancellation carries no cause, and secondary guidance, policy and release
 failures still never echo exception text. A public constructor that refuses its
-caller's value (`recoveryFacts`, `page`, `elide`, `binaryArtifact`, `matching`, `bytes`, `count`,
+caller's value (`recoveryFacts`, `page`, `fitPage`, `elide`, `binaryArtifact`, `matching`, `bytes`, `count`,
 `milliseconds`, `id`, `invocation`, `validationInvocation`, a catalog's `error`, `hint`,
 `instruction`) throws a `TypeError` whose `name` is `ContractError`; one that
 escapes a handler is `KERNEL_CONTRACT` instead of `KERNEL_HANDLER`. Either way the
@@ -379,6 +379,31 @@ Wire decoding enforces the writer's media-type syntax and format/content
 correlation: binary format requires binary contents, and other formats cannot
 claim binary contents. Decoding does not grant filesystem authority.
 
+`fitPage({ items, total, more, reveal, detail, respond, budget })` returns the longest
+fitting prefix as a page. `respond(page)` supplies the whole command result as
+`{ data, text? }`, including headers, related handles and the continuation for that
+cut. Both compact JSON of `data` and its printed primary text must fit the budget
+(default 32,768 bytes) less `protocolLimits.pageReserve` (4,096 bytes for the
+envelope, guidance and outcome). Text defaults to indented JSON of `data`. Commands
+that return the page directly can pass `text(page)` or use the default renderer.
+OCaml's `fit_page` takes a `respond` that builds the reply `data` itself.
+
+Renderers must be deterministic. With the continuation omitted, adding rows must
+never decrease the measured size. Adding a continuation can increase it by a
+different amount at each cut. A row too large to fit alone becomes a `PageElision`
+with its serialized `bytes`, its `detail(row)` read (up to 1,024 serialized bytes)
+and its zero-based `sourceIndex` in the supplied items. An empty input returns a
+terminal page. With `respond`, fitting throws if the fixed response data or text
+prevents even that empty page or the first elided row with its continuation from
+fitting. The page-only form retains its one-row fallback.
+
+`isReservedLabelLine(line)` tests whether a physical line starts with a
+delivery-owned label, ignoring case and leading whitespace. Delivery prefixes such
+lines with `| `, and leaves blank lines before them alone. `printedTextBytes(text)`
+measures a complete primary text block using the same validation, trailing
+whitespace trimming and quoting as delivery. Its UTF-8 count includes the final
+newline of a nonempty body. Protocol lines have their own cost.
+
 `elide(value, { maxBytes, reveal })` returns a detached frozen copy of a value whose
 serialized JSON fits `maxBytes`, or `{ elided: true, bytes, reveal }` with the measured
 size and a read invocation that returns the value, the per-field counterpart of a
@@ -436,12 +461,16 @@ that cannot load rejects the call. Named-block check mode does not write. The wr
 document over `maxBytes` with those counts instead of trimming.
 
 The testkit runs the production runtime, captures output/artifacts/host calls/events,
-and supplies seven inherited cases. `runForTest` renders the requested format
+and supplies eight inherited cases. `runForTest` renders the requested format
 without rewriting argv; one valid explicit `--json[=bool]` that contradicts it
 throws before host or handler access, while malformed or duplicate format flags stay
 testable usage failures. `createTestHost({ directories })` seeds empty virtual
 directories. Default fixtures are canonical library controls; consumers supply all
-seven callbacks to prove their own services. `expectDisclosureParity` checks
+eight callbacks to prove their own services. The eighth, `default-level-inline`,
+requires one worst-case default run for each query whose spec omits `output`, or
+an `unverified` entry for that query. A spec declaring `binary` or
+`artifact-eligible` is exempt, and listing it under `unverified` is a stale entry.
+Each run is measured against its command's own budget. `expectDisclosureParity` checks
 caller-supplied field inventories, not the meaning of prose, with an explicit typed
 JSON-only exception inventory (reason, extra fields, deletion condition); exceptions
 never relax byte bounds. A failure lists every mismatched command in path order with

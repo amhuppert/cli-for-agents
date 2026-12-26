@@ -60,54 +60,78 @@ let structural v =
   in
   line (render "" v)
 
+let reserved_labels =
+  [
+    "outcome";
+    "hint";
+    "reminder";
+    "instruction";
+    "error";
+    "issue";
+    "why";
+    "doctor";
+    "doctor argv";
+    "continuation";
+    "continuation argv";
+    "secondary";
+    "effect";
+    "recovery";
+    "details";
+    "notice";
+    "artifact";
+  ]
+
+let is_reserved_label_line s =
+  let rec skip i =
+    if i = String.length s then i
+    else
+      let u = String.get_utf_8_uchar s i in
+      if s.[i] <> '\n' && space (Uchar.to_int (Uchar.utf_decode_uchar u)) then
+        skip (i + Uchar.utf_decode_length u)
+      else i
+  in
+  let i = skip 0 in
+  let lower = String.lowercase_ascii (String.sub s i (String.length s - i)) in
+  List.exists (fun key -> String.starts_with ~prefix:(key ^ ":") lower) reserved_labels
+
+(* The end of [s] without its trailing ECMAScript whitespace, as [trimEnd]. *)
+let trimmed_length s =
+  let rec scan i last =
+    if i = String.length s then last
+    else
+      let u = String.get_utf_8_uchar s i in
+      let next = i + Uchar.utf_decode_length u in
+      scan next (if space (Uchar.to_int (Uchar.utf_decode_uchar u)) then last else next)
+  in
+  scan 0 0
+
+(* The handler's primary body, trimmed and quoted for delivery. *)
+let printed_primary s =
+  let lines = String.split_on_char '\n' s in
+  List.iter
+    (fun s ->
+      token s;
+      check (line s = s) "Invalid line separator.")
+    lines;
+  String.sub s 0 (trimmed_length s)
+  |> String.split_on_char '\n'
+  |> List.map (fun s -> if is_reserved_label_line s then "| " ^ s else s)
+  |> String.concat "\n"
+
+let printed_text_bytes s =
+  match printed_primary s with "" -> 0 | body -> String.length body + 1
+
+let rendered d = match d.render with None -> structural d.body | Some f -> f ()
+
 let primary offline d =
-  let rendered = match d.render with None -> structural d.body | Some f -> f () in
-  let lines = String.split_on_char '\n' rendered in
-  let reserved =
-    [
-      "outcome";
-      "hint";
-      "reminder";
-      "instruction";
-      "error";
-      "issue";
-      "why";
-      "doctor";
-      "doctor argv";
-      "continuation";
-      "continuation argv";
-      "secondary";
-      "effect";
-      "recovery";
-      "details";
-      "notice";
-      "artifact";
-    ]
-  in
-  let protect s =
-    token s;
-    if offline then s
-    else (
-      check (line s = s) "Invalid line separator.";
-      let rec skip i =
-        if i = String.length s then i
-        else
-          let u = String.get_utf_8_uchar s i in
-          if space (Uchar.to_int (Uchar.utf_decode_uchar u)) then
-            skip (i + Uchar.utf_decode_length u)
-          else i
-      in
-      let i = skip 0 in
-      let lower = String.lowercase_ascii (String.sub s i (String.length s - i)) in
-      if List.exists (fun key -> String.starts_with ~prefix:(key ^ ":") lower) reserved
-      then "| " ^ s
-      else s)
-  in
-  let body = String.concat "\n" (List.map protect lines) in
-  let rec trim i =
-    if i > 0 && (body.[i - 1] = '\n' || body.[i - 1] = ' ') then trim (i - 1) else i
-  in
-  String.sub body 0 (trim (String.length body))
+  let s = rendered d in
+  if not offline then printed_primary s
+  else (
+    List.iter token (String.split_on_char '\n' s);
+    let rec trim i =
+      if i > 0 && (s.[i - 1] = '\n' || s.[i - 1] = ' ') then trim (i - 1) else i
+    in
+    String.sub s 0 (trim (String.length s)))
 
 let references doctor e =
   (if e.kind.classification = Connection then [ ("doctor", invocation_json doctor) ]

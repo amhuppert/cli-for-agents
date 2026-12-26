@@ -29,8 +29,10 @@ function foundation() {
 }
 
 /** Fresh in-memory runtime fixtures. Only offline cases target the supplied
- * consumer registry; executable pilots provide all seven callbacks to exercise
- * their own domain/transport paths. No fixture runs during module import. */
+ * consumer registry; executable pilots provide all eight callbacks to exercise
+ * their own domain/transport paths. No fixture runs during module import. The
+ * library cannot know a consumer's worst-case inputs, so its default-level-inline
+ * evidence is empty and the case names every bounded query default still unproven. */
 export function createContractFixtures<Contexts>(consumer: Cli<Contexts>): ContractFixtures {
   return {
     async "offline-paths"() {
@@ -97,6 +99,7 @@ export function createContractFixtures<Contexts>(consumer: Cli<Contexts>): Contr
       const manifest = spilled.artifacts[0];
       return { inline, spilled, budget, expectedSpill, artifactBytes: manifest ? injected.filesSnapshot()[manifest.path] ?? new Uint8Array() : new Uint8Array() };
     },
+    async "default-level-inline"() { return { runs: [], unverified: [] }; },
     async "operation-recovery"() {
       const { family, doctor, common } = foundation();
       const recovery = recoveryFacts([{ kind: "receipt", id: "saved-42" }]);

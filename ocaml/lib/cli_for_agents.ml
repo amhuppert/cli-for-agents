@@ -32,6 +32,9 @@ end
 
 include Registry
 
+let fit_page = Fit.page
+let printed_text_bytes = Response.printed_text_bytes
+let is_reserved_label_line = Response.is_reserved_label_line
 let help_node = Help.help_node
 
 module Reference = Reference

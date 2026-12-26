@@ -18,6 +18,9 @@ module Limits : sig
   val payload_examples : int
   val detail_lines : int
   val detail_bytes : int
+
+  val page_reserve : int
+  (** Bytes [fit_page] leaves for the envelope, guidance and outcome around a page. *)
 end
 
 type read
@@ -121,6 +124,42 @@ val data : ?text:('a -> string) -> ('a -> json) -> 'a -> data
 (** Only the renderer is deferred until after release. Close over immutable values. *)
 
 val json : json -> data
+
+val fit_page :
+  ?budget:int ->
+  ?total:int ->
+  ?respond:(json -> data) ->
+  more:bool ->
+  reveal:(int -> read invocation) ->
+  detail:('a -> read invocation) ->
+  ('a -> json) ->
+  'a list ->
+  json
+(** The [page] holding the longest prefix of candidate rows that fits [budget] less
+    [Limits.page_reserve], including its actual continuation. Pass the output budget of the
+    command, by default [Limits.default_output]. [more] tells whether the dataset continues
+    after the last candidate. [reveal n] continues after the first [n] of these rows and is
+    called only to measure or return a cut page.
+
+    A row too large to fit alone becomes
+    [{ "elided": true, "sourceIndex", "bytes", "reveal" }] with its zero-based index in the
+    candidates and its [detail] read, which is limited to [Limits.references].
+
+    [respond] builds the whole reply data around a page, so return [respond (fit_page ...)]
+    from the handler. Both its JSON and its printed text must fit, or [Contract_error] is
+    raised when not even an empty page or one elided row does. Without it the page is
+    measured as [Ecma.structural], and one row is returned even if it does not fit.
+    [respond] must be deterministic, and adding rows or a continuation must never shrink its
+    result. *)
+
+val printed_text_bytes : string -> int
+(** UTF-8 size of a handler's primary text as delivery prints it: without trailing
+    whitespace, with reserved labels quoted, and with the final line feed of a nonempty
+    body. The envelope, guidance and other protocol lines are not counted. *)
+
+val is_reserved_label_line : string -> bool
+(** Whether a line begins with a delivery-owned label such as [hint:], ignoring case and
+    leading whitespace. Delivery prints [| ] before such a line. *)
 
 type success
 type refusal
@@ -702,6 +741,15 @@ module Testing : sig
     saved : string;
   }
 
+  type default_run = { path : string; default : pair }
+
+  type default_level = {
+    runs : default_run list;
+        (** One worst-case run in both formats, at its default selection, for each query
+            that declares no [output]. *)
+    unverified : string list;  (** Such queries whose worst-case run is still owed. *)
+  }
+
   type fixtures = {
     offline_paths : unit -> observation list;
     schema_issues : unit -> pair * issue list;
@@ -710,11 +758,14 @@ module Testing : sig
     shell : unit -> observation * string * read invocation;
     unicode : unit -> spill;
     recovery : unit -> pair * operation * string;
+    default_level : unit -> default_level;
   }
 
   val contract_fixtures : 'g cli -> fixtures
   (** Exercise the supplied registry's offline routes and six isolated controls. Override
-      the callbacks with your own scenarios for application coverage. *)
+      the callbacks with your own scenarios for application coverage. The library cannot
+      know an application's worst-case inputs, so [default_level] is empty and its case
+      names every bounded query default still unproven. *)
 
   val contract_tests : 'g cli -> fixtures -> (string * (unit -> unit)) list
 end

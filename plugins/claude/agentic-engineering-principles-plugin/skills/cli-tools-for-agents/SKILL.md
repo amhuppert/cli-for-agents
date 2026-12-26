@@ -26,7 +26,7 @@ Build a shell-invoked CLI designed for a calling agent rather than a human or an
 - **Structured file inputs.** Code parses inputs, so pass any payload beyond a few scalars as a schema-validated file (`--file <path>`, `-` for stdin) rather than inline JSON arguments or sprawling flags.
 - **Documents as their own files.** When a payload field is a document (a brief, a charter, a message body of more than a few lines), accept it as a plain text file beside the structured payload (`--file settings.json --prompt-file brief.md`) or beside a few scalar flags. A document inside a JSON string must be escaped, so agents stop writing the file by hand and script its generation on every call.
 - **Free text names its reader.** The help of every free-text input on a write says who will read it: the audit record only, the next agent that receives the work, or a person. An agent writes instructions into whatever text field is nearest; if that field is stored and never delivered, the instructions are lost silently.
-- **Bounded query output.** Default read output is a constant-size digest with stable zoom-in handles, explicit omission counts, and the exact follow-up command to reveal more; write full dumps past a size threshold to a file (see `query-output-disclosure`).
+- **Bounded query output.** Default read output is a constant-size digest with stable zoom-in handles, explicit omission counts, and the exact follow-up command to reveal more; write full dumps past a size threshold to a file (see `query-output-disclosure`). A scratch export to a path the CLI owns overwrites the earlier file.
 - **Pure core.** Structure the CLI core as `(argv, env, injectedClient) → { exitCode, stdout, stderr }` so unit tests run without a server and contract tests run against real route handlers in-process.
 - **Clean contract replacement.** When the only consumers are agents and a skill doc updated in the same change, replace output shapes atomically rather than maintaining dual-shape backwards compatibility.
 
@@ -39,6 +39,7 @@ Prose rules against shell habits sit at the bottom of the enforcement ladder (`m
 - **Pipes masking exit codes.** `cmd | tail` exits with `tail`'s status, hiding failures and breaking `|| fallback`. State every exit-code outcome in the final outcome line as well.
 - **Mangled arguments and zero matches.** Unquoted shell variables can collapse multiple paths into one nonexistent argument. Refuse explicit paths that do not exist (naming them), and fail when explicit targets match nothing (`ai-readable-tool-output`).
 - **Guessed verbs.** Agents call expected commands (`list`, `status`) without checking `--help`. Return unknown-command errors that list the parent's valid children (`progressive-disclosure-tooling`), and log unknown paths as demand signals for missing verbs.
+- **Guessed values.** Agents guess values the same way. For an unknown value from a small enumerable set (a project, an environment, a profile), the error lists the valid values.
 - **Routing around restrictive wrappers.** If a wrapper hides test counts or rejects name filters, agents bypass it (and its queue or resource caps) to invoke the underlying runner directly. Expose needed counts and filters on the sanctioned command instead of adding prohibitions.
 
 ## Exit codes, local validation, and structured errors
@@ -63,6 +64,8 @@ Pair every complex `create` or `replace` command with a side-effect-free `valida
 1. Agent writes `payload.json` with its file editor.
 2. `yourcli thing validate --file payload.json` returns exit `2` with one issue per line.
 3. Agent edits and re-validates until clean, then runs `yourcli thing create --file payload.json`.
+
+A check's preview renders as text like any other output; the structured preview belongs to `--json`.
 
 **Require a base version on whole-document rewrites.** When replacing a shared document (plan, charter, config), require the base version the edit started from and refuse mismatches, naming the current version. Reference documents by path and version rather than pasting copies into queued messages, which go stale across concurrent approvals.
 

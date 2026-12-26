@@ -121,6 +121,12 @@ Automatic overflow saves the complete reply when storage is configured.
 Text retains a query head or an outcome tail. Pass `main ~on_spill` to observe
 unplanned spills, including failed saves.
 
+`fit_page` cuts candidate rows to the budget by their rendered bytes, with room for
+the continuation and envelope. Pass `~respond` when the page is part of a larger
+reply, and return `ok (respond (fit_page ~respond ...))`. A row too large for any page
+is withheld behind its `~detail` read. `printed_text_bytes` and
+`is_reserved_label_line` measure and test text as delivery prints it.
+
 JSON reads (including checks) accept `--out` at every level. Text exports
 require eligible output. The runtime creates the artifact directory on demand.
 An explicit destination replaces an ordinary file within it. Names beginning
@@ -146,10 +152,11 @@ original file bytes for a file alone and the UTF-8 bytes of
 ## Verification
 
 `dune runtest` checks the public API, compiles examples of valid and invalid
-uses, and exercises the native process. To use the seven reusable checks, run each named closure returned by
+uses, and exercises the native process. To use the eight reusable checks, run each named closure returned by
 `Testing.contract_tests cli (Testing.contract_fixtures cli)`. The offline case
-uses your registry. Replace the other fixture callbacks to exercise your own
-application paths.
+uses your registry. Set `default_level` to a worst-case run of each query with bounded
+output, or list the query as `unverified`; its case fails until every one is covered.
+Replace the other fixture callbacks to exercise your own application paths.
 
 From the repository root, install the TypeScript dependencies with `npm ci`
 and run `scripts/validate/ocaml.sh` and `scripts/validate/parity.sh` before

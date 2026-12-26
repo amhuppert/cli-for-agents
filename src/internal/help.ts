@@ -63,17 +63,20 @@ export function projectHelp<Contexts>(cli: Cli<Contexts>, path: string): HelpNod
     ...(spec?.payload?.textInput ? [`(--file <path> [--${spec.payload.textInput.flag} <string> | --${spec.payload.textInput.flag}-file <path>] | --${spec.payload.textInput.flag} <string> | --${spec.payload.textInput.flag}-file <path>)`] : []),
     ...(model ? ["[options]", ...(spec?.passthrough ? ["[-- <tokens...>]"] : [])] : ["<command> [options]"])].filter(Boolean).join(" ");
   const examples: HelpNode["examples"] = node.command ? commandData(node.command).examples.map(example => {
-    const { why, ...input } = example as { readonly why: string };
+    const { why, ...supplied } = example as { readonly why: string; readonly out?: string };
+    // A check never takes its write's export destination.
+    const { out: _export, ...shared } = supplied;
+    const input = node.kind === "validation" ? shared : supplied;
     try {
       return Object.freeze({ invocation: makeInvocation(node.command as Command, input, node.kind === "validation"), why });
     } catch (error) {
       if (!(error instanceof TypeError)) throw error;
       // Declaration examples may contain credentials or non-runnable placeholders.
       // Never mint a runnable reference for those inputs or expose secret values.
-      const supplied = input as Record<string, JsonValue>;
+      const inputs = input as Record<string, JsonValue>;
       const template: Record<string, JsonValue> = {};
       for (const key of ["args", "flags", "file", "level", "out", "passthrough"]) {
-        if (Object.hasOwn(supplied, key)) template[key] = supplied[key]!;
+        if (Object.hasOwn(inputs, key)) template[key] = inputs[key]!;
       }
       const flags = { ...template["flags"] as Record<string, JsonValue> | undefined };
       for (const [name, entry] of Object.entries(model!.flags)) if (entry.definition.secret && Object.hasOwn(flags, name)) flags[name] = `<${name}>`;
@@ -102,7 +105,7 @@ export function projectHelp<Contexts>(cli: Cli<Contexts>, path: string): HelpNod
     ...(spec ? { effects: node.kind === "validation" ? "read" as const : spec.effects,
       presentation: node.kind === "validation" || spec.effects === "write" ? "outcome" as const : spec.presentation ?? "query",
       levels: Object.fromEntries(Object.entries(model!.selectors).map(([name, selectors]) => [name, { selectors, output: spec.levels![name]!.output }])),
-      ...(spec.payload ? { payload: payloadHelp(spec.payload) } : {}), ...(spec.output ? { output: spec.output } : {}) } : {}),
+      ...(spec.payload ? { payload: payloadHelp(spec.payload) } : {}), ...(model!.output ? { output: model!.output } : {}) } : {}),
   }), examples: Object.freeze(examples) });
 }
 

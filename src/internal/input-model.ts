@@ -199,6 +199,8 @@ export type FlagEntry = {
 };
 export type InputModel = {
   readonly spec: CommandSpec;
+  /** What this leaf exports. A check is an ordinary read, whatever its write declares. */
+  readonly output?: NonNullable<CommandSpec["output"]>;
   readonly outRefusal: string;
   readonly flags: Readonly<Record<string, FlagEntry>>;
   readonly selectors: Readonly<Record<string, readonly string[]>>;
@@ -308,7 +310,7 @@ export function inputModel(spec: CommandSpec, globals: Readonly<Record<string, F
   for (const name of ["help", "json", "version"] as const) add(name, { description: `${name} output.`, value: { kind: "boolean" } }, "framework");
   const out = outputFlag(spec, selectors, validation);
   if (spec.output || spec.effects === "read" || spec.payload) add("out", { description: out.description, value: { kind: "output-path" } }, "framework");
-  return Object.freeze({ spec, flags: Object.freeze(entries), selectors: Object.freeze(selectors), outRefusal: out.refusal });
+  return Object.freeze({ spec, ...(spec.output && !validation ? { output: spec.output } : {}), flags: Object.freeze(entries), selectors: Object.freeze(selectors), outRefusal: out.refusal });
 }
 
 export type InputSource = { readonly kind: "argument" | "flag" | "global" | "payload"; readonly name: string; readonly path: string; readonly maxBytes: Bytes };
@@ -402,7 +404,7 @@ export function checkCaller(model: InputModel, caller: object, suggestion: boole
     extra.level = input["level"];
   }
   if (input["out"] !== undefined) {
-    if (!jsonExport && !model.spec.output && (!extra.level || model.spec.levels?.[extra.level]?.output !== "artifact-eligible")) {
+    if (!jsonExport && !model.output && (!extra.level || model.spec.levels?.[extra.level]?.output !== "artifact-eligible")) {
       const message = new TextEncoder().encode(JSON.stringify(model.outRefusal)).length <= protocolLimits.diagnosticSummary
         ? model.outRefusal : "--out needs --json here. See --help.";
       throw new InputValidationError("out", ["out"], message);

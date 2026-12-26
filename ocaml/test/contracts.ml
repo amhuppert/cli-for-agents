@@ -745,6 +745,129 @@ let input_boundary () =
   assert_contract (fun () ->
       Testing.expect_disclosure_parity ~satisfied:[ "stable" ] app [ disclosure ])
 
+let pages () =
+  let show =
+    command ~context:none
+      ~input:Input.(required (arg "id" "Row." (integer ())))
+      ~examples:(sample [ "1" ]) (doc "show" "Row.")
+      (read (lazy (fun _ () _ -> reply "x")))
+  in
+  let app = cli [ show ] in
+  let at id = read_invocation app [ "show"; string_of_int id ] in
+  let fit ?(budget = 8192) ?total ?respond ?(more = false) ?(detail = fun _ -> at 0) items =
+    fit_page ~budget ?total ?respond ~more ~reveal:at ~detail Fun.id items
+  in
+  let row n = `String (String.make n 'x') in
+  let items page = field page "items" |> to_list in
+  let returned page = field (field page "omission") "returned" |> to_int in
+  let reveal page = field (field page "omission") "reveal" in
+  (* A complete page has no continuation, and an empty one cannot advance. *)
+  let whole = fit ~total:2 [ row 9; row 9 ] in
+  assert (whole = page ~total:2 [ row 9; row 9 ]);
+  assert (fit ~more:true [] = page []);
+  (* The next row would exceed the reserve. The continuation starts after the last kept. *)
+  let cut = fit (List.init 10 (fun _ -> row 1000)) in
+  assert (returned cut = 3 && reveal cut = invocation_json (at 3));
+  (* An oversize row stands in as its detail read, and later rows still fit. *)
+  let elided = fit ~detail:(fun _ -> at 7) [ row 9; row 9000; row 9 ] in
+  assert (returned elided = 3 && reveal elided = `Null);
+  let stand_in = List.nth (items elided) 1 in
+  assert (field stand_in "elided" = `Bool true);
+  assert (field stand_in "sourceIndex" = `Int 1 && field stand_in "bytes" = `Int 9002);
+  assert (field stand_in "reveal" = invocation_json (at 7));
+  (* The larger of JSON and printed text decides, including quoted labels. *)
+  let wide page = data ~text:(fun _ -> String.make 5000 'x') Fun.id page in
+  assert_contract (fun () -> fit ~respond:wide [ row 1 ]);
+  assert_contract (fun () -> fit ~respond:wide []);
+  let labelled page =
+    data
+      ~text:(fun page ->
+        String.concat "\n" (List.map (fun _ -> "hint:") (items page)))
+      Fun.id page
+  in
+  let many = fit ~respond:labelled (List.init 900 (fun _ -> `Int 1)) in
+  assert (returned many = 4096 / 8);
+  assert_contract (fun () -> fit ~budget:8191 []);
+  assert_contract (fun () -> fit ~total:1 [ row 1; row 1 ]);
+  let long _ = read_invocation app ("show" :: [ String.make 1100 '1' ]) in
+  assert_contract (fun () -> fit ~detail:long [ row 9000 ])
+
+let labels () =
+  List.iter
+    (fun s -> assert (is_reserved_label_line s))
+    [ "hint: x"; " \u{a0}OUTCOME:"; "doctor argv: []" ];
+  List.iter
+    (fun s -> assert (not (is_reserved_label_line s)))
+    [ "hinted: x"; "hint x"; "\nhint: x"; "" ];
+  assert (printed_text_bytes " \n\u{a0}" = 0);
+  assert (printed_text_bytes "é\n\nhint: x \n" = String.length "é\n\n| hint: x\n");
+  assert_contract (fun () -> printed_text_bytes "\027")
+
+let worst_case ?(args = []) app path () =
+  let observe format = Testing.run ~format app (path :: args) in
+  Testing.
+    {
+      runs = [ { path; default = { as_text = observe Text; as_json = observe Json } } ];
+      unverified = [];
+    }
+
+let default_level () =
+  let run app default_level =
+    let fixtures = { (Testing.contract_fixtures app) with default_level } in
+    List.assoc "default-level-inline" (Testing.contract_tests app fixtures) ()
+  in
+  let refuse app evidence message =
+    match run app evidence with
+    | exception Contract_error s when contains s message -> ()
+    | exception Contract_error s -> failwith s
+    | () -> failwith "Expected default level refusal."
+  in
+  let nothing () = Testing.{ runs = []; unverified = [] } in
+  let owed unverified () = Testing.{ runs = []; unverified } in
+  let app = cli [] in
+  run app (worst_case app "doctor");
+  run app (owed [ "doctor" ]);
+  refuse app nothing {|No worst-case run for query commands ["doctor"]|};
+  refuse app (owed [ "doctor"; "gone" ]) {|Stale unverified entry "gone"|};
+  refuse app
+    (fun () -> { (worst_case app "doctor" ()) with unverified = [ "doctor" ] })
+    {|Stale unverified entry "doctor"|};
+  refuse app
+    (worst_case ~args:[ "--help" ] app "doctor")
+    {|"doctor" text output did not run "doctor" at its default selection.|};
+  refuse app
+    (fun () ->
+      let o = Testing.run ~format:Json app [ "doctor" ] in
+      Testing.
+        {
+          runs = [ { path = "doctor"; default = { as_text = o; as_json = o } } ];
+          unverified = [];
+        })
+    {|"doctor" text output is not a text run.|};
+  (* A command's own budget decides, and a declared export needs no evidence. *)
+  let big ?max_bytes ?levels ?(output = Bounded) () =
+    command ?max_bytes ~output ~context:none ~input:(Input.pure ()) ~examples:(sample [])
+      (doc "big" "Big.")
+      (read ?levels (lazy (fun _ () () -> reply (String.make 9000 'x'))))
+  in
+  let with_doctor app rest () =
+    let doctor = worst_case app "doctor" () and rest = rest () in
+    Testing.{ rest with runs = doctor.runs @ rest.runs }
+  in
+  let check ?args app = with_doctor app (worst_case ?args app "big") in
+  let app = cli [ big () ] in
+  refuse app (check app) {|"big" text output spilled at its default level: |};
+  let app = cli [ big ~max_bytes:16384 () ] in
+  run app (check app);
+  let app = cli [ big ~output:Artifact () ] in
+  run app (with_doctor app nothing);
+  refuse app (with_doctor app (owed [ "big" ])) {|Stale unverified entry "big"|};
+  let levels = [ level "brief" (lazy (fun _ () () -> reply "x")) ] in
+  let app = cli [ big ~levels () ] in
+  refuse app
+    (check ~args:[ "--brief" ] app)
+    {|"big" text output did not run "big" at its default selection.|}
+
 let () =
   let app = cli [] in
   let tests =
@@ -760,8 +883,12 @@ let () =
       ("wire admission", wire);
       ("maximum protocol fields", boundary_conditions);
       ("input and deadline boundaries", input_boundary);
+      ("pages fitted to the output budget", pages);
+      ("reserved labels and printed text", labels);
+      ("default-level evidence", default_level);
     ]
-    @ Testing.contract_tests app (Testing.contract_fixtures app)
+    @ Testing.contract_tests app
+        { (Testing.contract_fixtures app) with default_level = worst_case app "doctor" }
   in
   List.iter
     (fun (label, test) ->

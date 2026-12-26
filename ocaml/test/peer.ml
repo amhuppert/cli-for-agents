@@ -141,6 +141,79 @@ let listing =
            let item = elide ~max_bytes:4 ~reveal (`String "🌍") in
            ok (Ecma.structural (page ~total:2 ~more:reveal [ item ])))))
 
+(* Row 5 cannot fit any page, and other rows vary in length and encoded size. *)
+let rows =
+  List.init 40 (fun id ->
+      let n = if id = 5 then 2500 else id * 37 mod 90 in
+      (id, String.concat "" (List.init n (fun _ -> "🌍"))))
+
+let row (id, text) = `Assoc [ ("id", `Int id); ("text", `String text) ]
+
+let audit page =
+  let open Yojson.Basic.Util in
+  let omission = member "omission" page in
+  let line row =
+    if member "elided" row = `Null then
+      Printf.sprintf "%d %s" (member "id" row |> to_int) (member "text" row |> to_string)
+    else
+      Printf.sprintf "hint: row %d withheld (%d bytes)"
+        (member "sourceIndex" row |> to_int)
+        (member "bytes" row |> to_int)
+  in
+  let text =
+    String.concat "\n"
+      (List.map line (member "items" page |> to_list)
+      @ [ ""; "Omission: " ^ Ecma.bytes (Ecma.encode omission) ])
+  in
+  Ecma.data ~text
+    (Ecma.encode (`Assoc [ ("findings", page); ("returned", member "returned" omission) ]))
+
+let pages ?respond path =
+  let input =
+    Input.(default "0" (flag "from" "First row." (integer ~min:0 ~max:100 ())))
+  in
+  command ~max_bytes:8192 ~input ~context:none ~examples:sample (doc path "Inspect.")
+    (read
+       (lazy
+         (fun request () from ->
+           let at id = request.read [ path; "--from=" ^ string_of_int id ] in
+           let items =
+             List.filter (fun (id, _) -> id >= from && id < from + 30) rows
+           in
+           let page =
+             fit_page ~budget:8192 ?respond
+               ~more:(from + 30 < List.length rows)
+               ~reveal:(fun n -> at (from + n))
+               ~detail:(fun (id, _) -> at id)
+               row items
+           in
+           ok (Option.value ~default:Ecma.structural respond page))))
+
+(* The check of a write that exports bytes is still an ordinary read. *)
+let stamp =
+  let p =
+    payload ~max_bytes:1024
+      ~examples:[ (`Assoc [], "Empty.") ]
+      (lazy (fun _ -> Ok ()))
+  in
+  command ~output:Binary ~input:(Input.pure ()) ~context:none
+    ~examples:
+      [
+        ([ "--file=data" ], "Save.");
+        ([ "--file=data"; "--out=copy" ], "Name the export.");
+      ]
+    (doc "stamp" "Save.")
+    (mutation ~check:"stamp-check" p
+       ~prepare:(lazy (fun _ () () () -> Ok (prepared ~text:"Ready." ())))
+       ~commit:
+         (lazy
+           (fun _ () () ~hash:_ () ->
+             Applied
+               ( recovery ("item", "1") [],
+                 binary ~basename:"stamp.bin" ~media_type:"application/octet-stream"
+                   ~summary:(Ecma.structural (`Int 1))
+                   "\001" ))))
+
 let commands =
   [
     doctor;
@@ -180,6 +253,14 @@ let commands =
     guide "oversized" (String.make 1100 'x');
     pressure;
     crowded;
+    read_command "labels" (fun () ->
+        ok
+          (Ecma.data
+             ~text:"a\n\n \u{a0}Hint: b\n\noutcome: c\nhinted: d\u{a0}\n \u{3000}"
+             (Ecma.encode `Null)));
+    pages "pages";
+    pages ~respond:audit "audit";
+    stamp;
   ]
   @ Input_peer.commands @ Help_peer.commands
 

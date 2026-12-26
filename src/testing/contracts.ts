@@ -18,10 +18,17 @@ export type ContractEvidence = {
   readonly "shell-safe-references": { readonly json: JsonTestRun; readonly rendered: string; readonly executable: string; readonly reference: Invocation };
   readonly "unicode-spill": { readonly inline: JsonTestRun; readonly spilled: JsonTestRun; readonly budget: Bytes; readonly expectedSpill: string; readonly artifactBytes: Uint8Array };
   readonly "operation-recovery": { readonly json: JsonTestRun; readonly text: TestRunResult; readonly effect: "applied" | "unknown"; readonly recovery: CompactRecovery; readonly instruction: string };
+  readonly "default-level-inline": {
+    /** One worst-case default run in both formats per query with no spec-level
+     * output declaration. Binary and artifact-eligible commands plan for files. */
+    readonly runs: readonly { readonly command: string; readonly text: TestRunResult; readonly json: JsonTestRun }[];
+    /** Required query commands whose worst-case run the consumer still owes. */
+    readonly unverified: readonly string[];
+  };
 };
 export type ContractCaseName = keyof ContractEvidence;
 /** Each callback owns fresh services/hosts and executes its scenario. Implement
- * all seven when adapting these checks to a consumer executable or transport. */
+ * all eight when adapting these checks to a consumer executable or transport. */
 export type ContractFixtures = { readonly [K in ContractCaseName]: () => Promise<ContractEvidence[K]> };
 
 /** JSON-only inventory; no exception can alter the configured output byte bound. */
@@ -164,6 +171,44 @@ export function inheritedCases<Contexts>(cli: Cli<Contexts>, fixtures: ContractF
       const facts = recovery.kind === "reported" ? recovery.references.map(reference => reference.id) : [recovery.commandPath, recovery.advice];
       requireFact(facts.every(fact => text.stderr.includes(fact)), "Text lost compact recovery facts.");
       requireFact([json, text].every(result => result.calls.some(call => call.kind === "write") && result.artifacts.length === 0), "Fixture did not fail artifact publication.");
+    }),
+    caseOf("default-level-inline", ({ runs, unverified }) => {
+      const nodes = registryState(cliRegistry(cli)).nodes;
+      // Query defaults with a declared output policy are eligible to publish artifacts.
+      const queries = Object.values(nodes).filter(node => node.kind === "command" && node.model?.spec.effects === "read"
+        && (node.model.spec.presentation ?? "query") === "query" && node.model.spec.output === undefined).map(node => node.path).sort();
+      const covered = new Set<string>();
+      for (const run of runs) {
+        requireFact(typeof run === "object" && run !== null, "Expected a worst-case run record.");
+        assertText(run.command);
+        const command = JSON.stringify(run.command), node = nodes[run.command];
+        const spec = node?.model?.spec;
+        requireFact(spec && (node.kind === "command" || node.kind === "validation"), `Unknown command ${command}.`);
+        requireFact(!covered.has(run.command), `Duplicate worst-case run for ${command}.`);
+        covered.add(run.command);
+        for (const [format, result] of [["text", run.text], ["json", run.json]] as const) {
+          const label = `${command} ${format} output`;
+          requireFact(result.format === format, `${label} is not a ${format} run.`);
+          // Credit only the named leaf at its default selection: no level, no other path.
+          // The first resolved leaf is the invocation itself; a later one ran inside its handler.
+          const resolved = result.events.find(event => event.type === "command.resolve");
+          requireFact(resolved?.type === "command.resolve" && resolved.commandPath === run.command && resolved.level === undefined
+            && result.events.some(event => event.type === "handler.load" && event.commandPath === spec.path), `${label} did not run ${command} at its default selection.`);
+          const spill = result.events.find(event => event.type === "output.spill");
+          if (spill?.type === "output.spill") throw new Error(`${label} spilled at its default level: ${spill.inlineBytes} bytes exceeds the ${spill.maxBytes}-byte budget.`);
+          requireFact(result.exitCode === 0, `${label} failed with exit ${result.exitCode}; a worst-case run succeeds.`);
+          requireFact(result.artifacts.length === 0, `${label} wrote an artifact instead of staying inline.`);
+          expectBounded(result, spec.maxBytes ?? budget);
+        }
+      }
+      const listed = new Set<string>();
+      for (const path of unverified) {
+        assertText(path);
+        requireFact(queries.includes(path) && !covered.has(path) && !listed.has(path), `Stale unverified entry ${JSON.stringify(path)}.`);
+        listed.add(path);
+      }
+      const missing = queries.filter(path => !covered.has(path) && !listed.has(path));
+      requireFact(missing.length === 0, `No worst-case run for query commands ${JSON.stringify(missing)}. Supply one run per query command, or list it under unverified in your own test file.`);
     }),
   ]);
 }

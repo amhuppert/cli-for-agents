@@ -273,7 +273,12 @@ on the command or selected level. Delivery writes the text rendering in text
 mode and the data with `--json`. A bounded write directs callers to its check.
 Set `maxBytes` on a command to override the CLI output budget and `failureDetail`
 to change the byte allowance for a text failure's body.
-Use `page` on already-paged data with a read-only `invocation` reveal when cut.
+Use `page` on already-paged data with a read-only `invocation` reveal when cut. When
+rows are long or multi-byte, use `fitPage` instead, so the page is sized by its
+rendered bytes and keeps its continuation inline: pass the candidate rows, a
+`reveal(returned)` that continues after the kept rows, a `detail(row)` read for a row
+too large for any page, the command's own `text` renderer and its output budget (see
+the [query handler](../../examples/local-workspace/query.handler.ts)).
 
 ## 4. Add guidance only where it applies
 
@@ -295,7 +300,7 @@ Add a behavior test through the public runtime and run it red/green with its exa
 registered `.test.mjs` path. `createTestHost()` needs no seeded artifact directory;
 use `createTestHost({ directories })` only for explicit empty-directory states.
 `runForTest` renders the requested `format`; a contradictory explicit `--json` flag
-throws. Reuse [consumer contract cases](consumer-testkit.md) with all seven
+throws. Reuse [consumer contract cases](consumer-testkit.md) with all eight
 domain-specific callbacks. Test required guidance and recovery through artifact
 failure, plus projection parity where custom text exists; the parity helper checks
 the field inventories you supply, so assert prose-only facts directly.

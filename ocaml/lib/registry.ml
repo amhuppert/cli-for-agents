@@ -192,13 +192,14 @@ let create ?(description = "") ?(groups = []) ?(flows = []) ?(errors = []) ?docu
       | None -> ()
       | Some e ->
           let (Command c) = e.command in
+          (* A check shares the examples already admitted for its write. *)
           List.iter
             (fun (args, _) ->
-              match Parse.resolve routing (path_tokens n.doc.path @ args) with
-              | Run ((target, _), _) when target.doc.path = n.doc.path -> ()
+              match Parse.resolve routing (path_tokens c.doc.path @ args) with
+              | Run ((target, _), _) when target.doc.path = c.doc.path -> ()
               | Invalid i ->
                   raise
-                    (Contract_error ("Invalid example for " ^ n.doc.path ^ ": " ^ i.detail))
+                    (Contract_error ("Invalid example for " ^ c.doc.path ^ ": " ^ i.detail))
               | _ -> raise (Contract_error "Example must invoke its command."))
             c.examples;
           Option.iter

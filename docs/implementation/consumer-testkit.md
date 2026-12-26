@@ -32,8 +32,15 @@ arbitration and guidance events. Private request-local observation records exist
 runtime facts. Host wrappers isolate concurrent calls, including shared hosts.
 Artifact bytes remain available through the injected host. Guidance firing events
 are the validated batch's firing records; conflict events are recorded when the
-real conflict sink is invoked. Lifecycle events indicate attempted calls, including
+real conflict sink is invoked. A `command.resolve` event names the leaf a run resolved to and its selected level, so
+evidence can be checked against the invocation it claims. An `output.spill` event
+carries the same `Spill` facts as `onSpill`. It is recorded whenever a command's
+response exceeded its budget at a selection nobody planned to be large, whether or
+not the application supplies that callback. Lifecycle events indicate attempted calls, including
 calls that throw. They do not claim external durable logging succeeded.
+
+`runForTest(cli, argv, { format: "json" })` counts as `--json` for `--out`
+acceptance, so `--out <name>` on a default read needs no second format flag.
 
 `expectBounded` checks UTF-8 bytes across both streams, including the exact bound.
 `expectLazy(command, cli?)` exercises command help, version, exit-codes and a parse
@@ -59,7 +66,7 @@ for (const check of contractTests(cli, consumerFixtures)) {
 scenario targets the supplied consumer registry. Its other six scenarios are
 canonical in-memory runtime controls. Constructing the inventory executes no
 handler. To claim coverage of a consumer's domain/transport paths, provide all
-seven typed callbacks; each owns its setup, fresh services/hosts, execution and
+eight typed callbacks; each owns its setup, fresh services/hosts, execution and
 cleanup. Fixture setup failures propagate unchanged, so they cannot masquerade as
 named contract assertion failures.
 
@@ -72,6 +79,22 @@ named contract assertion failures.
 | `shell-safe-references` | Delivered hint and rendered invocation; independent shell-subset decoding preserves original tokens and rejects expansion/operators, unquoted reserved words and assignment-like executables. |
 | `unicode-spill` | Inline JSON at the exact byte bound and one astral character over it; code-unit length fits while UTF-8 exceeds the bound; manifest and full artifact bytes match the original response; spill metadata reports the attempted bytes and budget, with no `KERNEL_OUTPUT` issue. |
 | `operation-recovery` | Applied/unknown operation followed by artifact write failure; known effect/recovery and required instruction survive JSON/text delivery with output failure. |
+| `default-level-inline` | One worst-case run per query command (`effects: "read"`, query presentation, no spec-level `output`) at its default selection, in text and JSON: each run is in its stated format, resolved to that command with no level selected, loaded its handler, exits 0, stays within the command's own budget, writes no artifact and records no `output.spill` event. Each required query has a run or an `unverified` entry. A spec declaring `artifact-eligible` or `binary` is exempt. Listing an exempt command under `unverified` fails as stale. |
+
+The library cannot know a consumer's worst-case inputs, so the default
+`default-level-inline` evidence is empty and the case fails naming every required query
+command still unproven: `No worst-case run for query commands ["run show"]`. Supply
+the run that returns the command's largest default-level result (the longest
+summaries, the widest page), or write the command under `unverified` in your own
+test file while you build that run:
+
+```ts
+'default-level-inline': async () => ({
+  runs: [{ command: 'run show', text: await runForTest(cli, ['run', 'show', id], { host, format: 'text' }),
+    json: await runForTest(cli, ['run', 'show', id], { host, format: 'json' }) }],
+  unverified: ['run list'],
+}),
+```
 
 `tests/fixtures/testkit-invalid.mjs` deliberately corrupts one invariant in each
 public-runtime evidence object. The tests require each rejection's named reason,

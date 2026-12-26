@@ -442,12 +442,13 @@ let model ~(globals : 'g t) ~(local : 'i t) ~path ~levels ~payload ~output ~writ
     "Duplicate flag or generated flag collision.";
   { args; flags; passthrough = local.passthrough; payload; output; levels; out_refusal }
 
-(* The model of the check that shares its inputs with a payload write. *)
+(* The model of the check that shares its inputs with a payload write. It is an
+   ordinary read, whatever its write exports. *)
 let twin path m =
   let description, out_refusal = twin_out path in
   let flag f =
     if f.desc.name = "out" then { f with desc = { f.desc with description } } else f
   in
-  { m with flags = List.map flag m.flags; out_refusal }
+  { m with flags = List.map flag m.flags; output = Bounded; out_refusal }
 
 let shared f = f.desc.source = Global || (f.role = Framework && f.desc.shape = Bool)

@@ -167,9 +167,12 @@ let examples cli n e =
   let (Command c) = e.command in
   List.map
     (fun (args, why) ->
-      let tokens = path_tokens n.doc.path @ args in
       let selection =
-        match Parse.resolve cli.routing tokens with
+        match Parse.resolve cli.routing (path_tokens c.doc.path @ args) with
+        | Run (_, s) when e.validation ->
+            (* A check never takes its write's export destination. *)
+            let flags = List.filter (fun (k, _) -> k <> "out") s.raw.flags in
+            { s with raw = { s.raw with flags }; out = None }
         | Run (_, selection) -> selection
         | _ -> raise (Contract_error "Invalid command example.")
       in
@@ -311,6 +314,7 @@ let project ?documented cli path =
     | None -> ((if path = "" then "root" else "group"), [], [], [], [], fun () -> ())
     | Some e ->
         let (Command c) = e.command in
+        let output = e.model.output in
         let flows = List.filter (fun f -> List.mem_assoc c.doc.path f.steps) cli.flows in
         List.iter (fun f -> List.iter link f.steps) flows;
         Option.iter
@@ -342,7 +346,7 @@ let project ?documented cli path =
             ("levels", obj levels);
           ]
           @ opt "payload" fst payload
-          @ if c.output = Bounded then [] else [ ("output", str (output_name c.output)) ]
+          @ if output = Bounded then [] else [ ("output", str (output_name output)) ]
         in
         ( (if e.validation then "validation" else "command"),
           fields,
@@ -360,7 +364,7 @@ let project ?documented cli path =
                    ^ ")")
                  e.model.levels);
             Option.iter (fun (_, xs) -> section "Payload" xs) payload;
-            if c.output <> Bounded then section "Output" [ output_name c.output ] )
+            if output <> Bounded then section "Output" [ output_name output ] )
   in
   section "Commands"
     (List.map (fun n -> cli.name ^ " " ^ n.doc.path ^ " — " ^ n.doc.summary) children);

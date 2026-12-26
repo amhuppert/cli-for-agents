@@ -1,6 +1,6 @@
 import { recordTestEvent } from "./test-observation.js";
 import type { Bytes } from "../values.js";
-import type { Cli, RunRequest, RunResult, PostOperationContext, ArtifactPolicySource } from "../runtime/index.js";
+import type { Cli, RunRequest, RunResult, PostOperationContext, ArtifactPolicySource, Spill } from "../runtime/index.js";
 import { nodeHost } from "../runtime/index.js";
 import type { Issue, KernelCode, SecondaryFailure } from "../results.js";
 import { checkedError, kernelErrors } from "../results.js";
@@ -74,6 +74,8 @@ export async function runProduction<Contexts>(cli: Cli<Contexts>, request: RunRe
   // Offline projection runs before loading execution dependencies or acquiring a host.
   const offline = !invalidBudget && resolution.kind === "offline"
     ? await renderOffline(cli, { ...resolution, json: false }, request) : undefined;
+  if (!invalidBudget && resolution.kind === "leaf") recordTestEvent(request.signal, { type: "command.resolve", commandPath: resolution.invocation.path,
+    ...(resolution.invocation.input.level !== undefined ? { level: resolution.invocation.input.level } : {}) });
   const host = request.host ?? await nodeHost();
   if (invalidBudget) execution = usageExecution([{ code: "KERNEL_USAGE", message: "Output budget must be a safe integer of at least 8192 bytes." }]);
   else if (resolution.kind === "invalid") execution = usageExecution(resolution.issues);
@@ -137,7 +139,11 @@ export async function runProduction<Contexts>(cli: Cli<Contexts>, request: RunRe
     ...(artifacts ? { artifacts } : {}),
     ...(spec?.failureDetail !== undefined ? { failureDetail: spec.failureDetail } : {}),
     ...(selected?.input.out !== undefined ? { out: selected.input.out } : {}),
-    ...(notify && selected && !planned ? {
-      onSpill: (inlineBytes: Bytes) => notify({ commandPath: selected.path, ...(level ? { level } : {}), format, inlineBytes, maxBytes })
+    ...(selected && !planned ? {
+      onSpill: (inlineBytes: Bytes) => {
+        const spill: Spill = { commandPath: selected.path, ...(level ? { level } : {}), format, inlineBytes, maxBytes };
+        recordTestEvent(request.signal, { type: "output.spill", ...spill });
+        return notify?.(spill);
+      }
     } : {}) });
 }

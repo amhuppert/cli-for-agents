@@ -457,7 +457,9 @@ test('large registry usage diagnostics still pass through bounded production del
   }
 });
 
-import { defineFlow } from 'cli-for-agents';
+import { defineFlow, fitPage } from 'cli-for-agents';
+import { renderInvocation } from 'cli-for-agents/runtime';
+import { runForTest } from 'cli-for-agents/testing';
 function offlineMetadataFixture({ name = 'tool', extra = {}, group, flow, domainErrors = {}, helpText } = {}) {
   let touched = 0;
   const offPath = () => { touched++; throw Error('offline execution dependency'); };
@@ -736,4 +738,53 @@ test('dynamic policy is never resolved for offline help', async () => {
   assert.deepEqual(value.payload.data, { omitted: true });
   assert.equal(resolved, 0);
   assert.deepEqual(artifactWork(x.host.calls), []);
+});
+test('a page of long multi-byte rows keeps its continuation command inline', async () => {
+  const family = commandsFor()({ errors: defineErrors({}), globalFlags: {} });
+  const rows = Array.from({ length: 20 }, (_, index) => ({ id: `r${index}`, title: '😀'.repeat(300) }));
+  let list, show;
+  const render = data => [...data.items.map(row => row.elided ? `${renderInvocation(row.reveal, 'tool')} (${row.bytes} bytes)` : `${row.id} ${row.title}`),
+    ...(data.omission.truncated ? [`next: ${renderInvocation(data.omission.reveal, 'tool')}`] : [])].join('\n');
+  show = family.defineCommand(spec({ path: 'show', requires: 'none', args: [{ name: 'id', description: 'ID', value: { kind: 'string' } }] }), {
+    examples: [{ args: { id: 'r1' }, why: 'Show' }], handler: async () => ({ default: { run: async () => ({ ok: true, data: {} }) } }) });
+  list = family.defineCommand(spec({ path: 'list', requires: 'none', flags: { cursor: { description: 'Cursor', value: { kind: 'integer', min: 0 }, default: 0 } } }), {
+    examples: [{ why: 'List' }], handler: async () => ({ default: { run: runner({
+      run: async ({ ctx }) => {
+        const data = fitPage({ items: rows.slice(ctx.flags.cursor), total: { kind: 'known', count: rows.length - ctx.flags.cursor }, more: false,
+          reveal: returned => invocation(list, { flags: { cursor: ctx.flags.cursor + returned } }), detail: row => invocation(show, { args: { id: row.id } }),
+          text: render, budget: bytes(8192) });
+        return { ok: true, data, ...(data.omission.truncated ? { hint: hint(data.omission.reveal, 'Read the next page') } : {}) };
+      }, text: render }) } }) });
+  const cli = createCli({ name: 'tool', version: '1', family, commands: [list, show], contexts: {}, doctor: invocation(show, { args: { id: 'r1' } }),
+    output: { maxBytes: bytes(8192), artifacts: { directory: '/artifacts', forbiddenRoots: [] } } });
+  for (const format of ['text', 'json']) {
+    const result = await runForTest(cli, ['list'], { host: createTestHost(), format });
+    assert.equal(result.exitCode, 0);
+    assert.deepEqual(result.artifacts, [], `${format} stays inline`);
+    assert.ok(!result.events.some(event => event.type === 'output.spill'));
+    if (format === 'json') {
+      const data = result.envelope.payload.data;
+      assert.ok(data.items.length > 1 && data.items.length < 20);
+      assert.deepEqual(data.omission.reveal.flags, { cursor: data.items.length });
+    } else {
+      assert.match(result.stdout, /^next: tool list --cursor=\d+$/m);
+      assert.match(result.stdout, /^hint: Read the next page: tool list --cursor=\d+$/m);
+    }
+  }
+});
+test('a binary mutation names what --out saves on the write, and its check is an ordinary read', async () => {
+  const { helpNode } = await import('cli-for-agents/runtime');
+  const { validationInvocation } = await import('cli-for-agents');
+  const x = fixture({ spec: { effects: 'write', output: 'binary', payload: { maxBytes: bytes(256), validatePath: 'validate', examples: [{ payload: {}, why: 'Example payload' }] } }, example: { file: '/payload.json' },
+    files: { '/payload.json': '{}' }, load: () => ({ default: mutation({ decode: schema(value => ({ value })), prepare: async () => ({ ok: true, value: {}, preview: { records: 1 } }), commit: async () => ({ effect: 'applied', recovery: receipt, result: { ok: true, data: {} } }) }) }) });
+  const write = helpNode(x.cli, 'inspect').flags.find(flag => flag.name === 'out').description;
+  assert.match(write, /exported bytes/);
+  assert.match(write, /check "validate" saves its JSON data with --json/);
+  const check = helpNode(x.cli, 'validate');
+  assert.match(check.flags.find(flag => flag.name === 'out').description, /^With --json, save the JSON data to this file instead of printing it\. Text output is not saved\./);
+  assert.equal(check.output, undefined, 'the check does not export bytes');
+  const text = await run(x, ['validate', '--file', '/payload.json', '--out', 'preview.txt']);
+  assert.equal(text.exitCode, 2);
+  assert.match(text.stderr, /--out on "validate" saves JSON data/);
+  assert.throws(() => validationInvocation(x.command, { file: '/payload.json', out: 'x.txt' }), /--out on "validate" saves JSON data/);
 });

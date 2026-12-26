@@ -4,10 +4,10 @@ import { commandsFor, defineErrors, invocation, bytes } from 'cli-for-agents';
 import { createCli } from 'cli-for-agents/runtime';
 import { createTestHost, runForTest, expectBounded, expectLazy, contractTests } from 'cli-for-agents/testing';
 
-function fixture({ large = false, flags = {} } = {}) {
+function fixture({ large = false, flags = {}, output } = {}) {
   let loads = 0, acquisitions = 0;
   const family = commandsFor()({ errors: defineErrors({}), globalFlags: {} });
-  const command = family.defineCommand({ path: 'inspect', summary: 'Inspect', description: 'Inspect state', requires: 'store', effects: 'read', args: [], flags }, {
+  const command = family.defineCommand({ path: 'inspect', summary: 'Inspect', description: 'Inspect state', requires: 'store', effects: 'read', args: [], flags, ...(output ? { output } : {}) }, {
     examples: [{ why: 'Inspect' }], handler: async () => { loads++; return { default: { run: async ({ app }) => ({ ok: true, data: { value: app.read(), ...(large ? { text: '😀'.repeat(4000) } : {}) } }) } }; },
   });
   const host = createTestHost({ files: { '/artifacts/.keep': '' } });
@@ -53,7 +53,8 @@ test('expectBounded measures UTF-8 across both streams including the exact bound
 test('lazy and runner-neutral checks exercise registered offline routes', async () => {
   const x = fixture();
   await captured(() => expectLazy(x.command, x.cli), 'lazy command assertion must run');
-  const cases = contractTests(x.cli);
+  // Listing the query command as unverified keeps every inherited case off the consumer's handlers.
+  const cases = contractTests(x.cli, { ...createContractFixtures(x.cli), 'default-level-inline': async () => ({ runs: [], unverified: ['inspect'] }) });
   assert.ok(cases.length > 0);
   for (const check of cases) await check.run();
   assert.deepEqual(x.counts(), [0, 0]);
@@ -137,10 +138,13 @@ for (const format of ['json', 'text']) {
 
 import { createContractFixtures, expectDisclosureParity } from 'cli-for-agents/testing';
 import { invalidContractFixtures } from './fixtures/testkit-invalid.mjs';
-const caseNames = ['offline-paths', 'schema-issue-survival', 'single-guidance-arbitration', 'unknown-totals', 'shell-safe-references', 'unicode-spill', 'operation-recovery'];
-test('publishes seven executable runner-neutral cases with runtime-backed controls', async () => {
+const caseNames = ['offline-paths', 'schema-issue-survival', 'single-guidance-arbitration', 'unknown-totals', 'shell-safe-references', 'unicode-spill', 'operation-recovery', 'default-level-inline'];
+// A consumer's worst-case run of each query command at its default selection, in both formats.
+const worstCase = x => async () => ({ unverified: [], runs: [{ command: 'inspect',
+  text: await runForTest(x.cli, ['inspect'], { host: x.host, format: 'text' }), json: await runForTest(x.cli, ['inspect'], { host: x.host, format: 'json' }) }] });
+test('publishes eight executable runner-neutral cases with runtime-backed controls', async () => {
   const x = fixture();
-  const cases = await captured(() => contractTests(x.cli), 'contract cases must be executable');
+  const cases = await captured(() => contractTests(x.cli, { ...createContractFixtures(x.cli), 'default-level-inline': worstCase(x) }), 'contract cases must be executable');
   assert.deepEqual(cases.map(item => item.name), caseNames);
   for (const item of cases) await item.run();
 });
@@ -152,6 +156,7 @@ const violationReasons = {
   'shell-safe-references': /shell syntax outside quotes/,
   'unicode-spill': /Output exceeds byte bound/,
   'operation-recovery': /Known operation effect\/recovery was dropped/,
+  'default-level-inline': /No worst-case run for query commands \["inspect"\]/,
 };
 for (const name of caseNames) test(`inherited check rejects deliberately invalid ${name}`, async () => {
   const x = fixture();
@@ -279,4 +284,57 @@ test('disclosure parity names the command whose output exceeds the byte bound', 
   const observation = observe('beta', ['id'], ['id']);
   observation.json = { stdout: '😀'.repeat(8193), stderr: '', exitCode: 0 };
   assert.throws(() => expectDisclosureParity(parityCli(), [], [observation]), /"beta" JSON output exceeds byte bound/);
+});
+
+// LIB-2: a consumer proves each query command's worst case stays inline at its default selection.
+const inlineCase = (x, fixture) => contractTests(x.cli, { ...createContractFixtures(x.cli), 'default-level-inline': fixture }).find(item => item.name === 'default-level-inline');
+test('default-level-inline passes a worst-case run that stays inline', async () => {
+  const x = fixture();
+  await inlineCase(x, worstCase(x)).run();
+});
+test('default-level-inline rejects a run that spilled, naming its command and sizes', async () => {
+  const x = fixture({ large: true });
+  await assert.rejects(inlineCase(x, worstCase(x)).run(), error => /^default-level-inline: "inspect" text output spilled at its default level: \d+ bytes exceeds the 8192-byte budget\.$/.test(error.message));
+});
+test('artifact-eligible queries need no inline fixture or unverified entry', async () => {
+  const x = fixture({ output: 'artifact-eligible' });
+  await inlineCase(x, async () => ({ runs: [], unverified: [] })).run();
+  await assert.rejects(inlineCase(x, async () => ({ runs: [], unverified: ['inspect'] })).run(), /Stale unverified entry "inspect"/);
+});
+test('default-level-inline rejects a run that did not exercise the command in the stated format', async () => {
+  const x = fixture();
+  const help = await runForTest(x.cli, ['inspect', '--help'], { host: x.host, format: 'text' });
+  const json = await runForTest(x.cli, ['inspect'], { host: x.host, format: 'json' });
+  await assert.rejects(inlineCase(x, async () => ({ unverified: [], runs: [{ command: 'inspect', text: help, json }] })).run(), /"inspect" text output did not run "inspect" at its default selection/);
+  await assert.rejects(inlineCase(x, async () => ({ unverified: [], runs: [{ command: 'inspect', text: json, json }] })).run(), /"inspect" text output is not a text run/);
+});
+test('default-level-inline rejects missing coverage and a stale unverified entry', async () => {
+  const x = fixture();
+  await assert.rejects(inlineCase(x, async () => ({ runs: [], unverified: [] })).run(), /No worst-case run for query commands \["inspect"\]/);
+  const evidence = await worstCase(x)();
+  await assert.rejects(inlineCase(x, async () => ({ ...evidence, unverified: ['inspect'] })).run(), /Stale unverified entry "inspect"/);
+  await assert.rejects(inlineCase(x, async () => ({ runs: [], unverified: ['inspect', 'removed'] })).run(), /Stale unverified entry "removed"/);
+});
+test('default-level-inline credits only the named command at its default selection', async () => {
+  const family = commandsFor()({ errors: defineErrors({}), globalFlags: {} });
+  const base = { summary: 'Inspect', description: 'Inspect state', requires: 'none', args: [], flags: {} };
+  const big = { ok: true, data: { text: 'x'.repeat(20000) } }, small = { ok: true, data: { text: 'small' } };
+  const inspect = family.defineCommand({ ...base, path: 'inspect', effects: 'read', levels: { full: { output: 'artifact-eligible' } } }, {
+    examples: [{ why: 'Inspect' }], handler: async () => ({ default: { run: async () => big, levels: { full: async () => small } } }) });
+  const cli = createCli({ name: 'tool', version: '1', family, commands: [inspect], contexts: {}, doctor: invocation(inspect, {}),
+    output: { maxBytes: bytes(8192), artifacts: { directory: '/artifacts', forbiddenRoots: [] } } });
+  const host = createTestHost();
+  const runs = async argv => ({ text: await runForTest(cli, argv, { host, format: 'text' }), json: await runForTest(cli, argv, { host, format: 'json' }) });
+  const check = contractTests(cli, { ...createContractFixtures(cli), 'default-level-inline': async () => ({ unverified: [], runs: [{ command: 'inspect', ...await runs(['inspect', '--full']) }] }) })
+    .find(item => item.name === 'default-level-inline');
+  await assert.rejects(check.run(), /"inspect" text output did not run "inspect" at its default selection/);
+});
+test("default-level-inline measures a command against its own output budget", async () => {
+  const family = commandsFor()({ errors: defineErrors({}), globalFlags: {} });
+  const inspect = family.defineCommand({ path: 'inspect', summary: 'Inspect', description: 'Inspect state', requires: 'none', args: [], flags: {}, effects: 'read', maxBytes: bytes(16384) }, {
+    examples: [{ why: 'Inspect' }], handler: async () => ({ default: { run: async () => ({ ok: true, data: 'x'.repeat(10000) }) } }) });
+  const cli = createCli({ name: 'tool', version: '1', family, commands: [inspect], contexts: {}, doctor: invocation(inspect, {}),
+    output: { maxBytes: bytes(8192), artifacts: { directory: '/artifacts', forbiddenRoots: [] } } });
+  const x = { cli, host: createTestHost() };
+  await inlineCase(x, worstCase(x)).run();
 });

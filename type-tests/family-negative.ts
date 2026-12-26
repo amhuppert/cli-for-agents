@@ -1,5 +1,5 @@
 /** Each rejected boundary has a corresponding valid shape in family-positive. */
-import { commandsFor, defineErrors, bytes, elide, invocation, mutation, type Invocation, type PayloadDeclaration, type ReadHandler, type HandlerInput, type Preparation, type AnyCommitReport, type FamilyCode, type ErrorCatalog, type ErrorDefinitions } from "cli-for-agents";
+import { commandsFor, defineErrors, bytes, elide, fitPage, invocation, mutation, type Invocation, type PayloadDeclaration, type ReadHandler, type HandlerInput, type Preparation, type AnyCommitReport, type FamilyCode, type ErrorCatalog, type ErrorDefinitions } from "cli-for-agents";
 import { createCli, type ContextProviders } from "cli-for-agents/runtime";
 import { family, errors, globalFlags, spec, handler, command, noneSpec, providers, optionalContextOptions, type Contexts, type OptionalContexts } from "./family-positive.js";
 declare function accepts<T>(value: T): void;
@@ -102,8 +102,11 @@ accepts<DisclosureException>({ command: "inspect", extraFields: ["receipt"], rat
 accepts<DisclosureException>({ command: "inspect", extraFields: [], rationale: "Compatibility", deleteWhen: "Migration" });
 // @ts-expect-error An exception cannot disable the output byte bound.
 accepts<DisclosureException>({ command: "inspect", extraFields: ["receipt"], rationale: "Compatibility", deleteWhen: "Migration", disableByteBound: true });
-// @ts-expect-error Consumers must supply all seven executable scenarios.
+// @ts-expect-error Consumers must supply all eight executable scenarios.
 accepts<ContractFixtures>({});
+declare const sevenScenarios: Omit<ContractFixtures, "default-level-inline">;
+// @ts-expect-error A consumer states its query commands' worst cases, or lists them unverified.
+accepts<ContractFixtures>(sevenScenarios);
 declare const textCapture: Extract<TestRunResult, { readonly format: "text" }>;
 // @ts-expect-error A text run does not expose a JSON envelope.
 accepts<import("cli-for-agents").AnyEnvelope>(textCapture.envelope);
@@ -116,3 +119,8 @@ accepts<PayloadDeclaration>({ maxBytes: bytes(100), examples: [] });
 accepts<PayloadDeclaration>({ maxBytes: bytes(100), examples: [{ payload: {}, why: "Apply" }], schema: writeInvocation });
 // @ts-expect-error An elided value is revealed only by a read.
 elide("text", { maxBytes: bytes(1), reveal: writeInvocation });
+declare const readInvocation: Invocation<"read">;
+// @ts-expect-error A fitted page names the read that returns an oversize row alone.
+fitPage({ items: [{ id: "1" }], total: { kind: "unknown" }, more: false, reveal: () => readInvocation });
+// @ts-expect-error A page continues only through a read.
+fitPage({ items: [{ id: "1" }], total: { kind: "unknown" }, more: false, reveal: () => writeInvocation, detail: () => readInvocation });

@@ -1,5 +1,5 @@
 // Output and guidance declarations paired with peer.ml.
-import { binaryArtifact, bytes, invocation, runner } from 'cli-for-agents'
+import { binaryArtifact, bytes, fitPage, invocation, mutation, recoveryFacts, runner } from 'cli-for-agents'
 import { defineReminderRule, defineSteering, evaluateGuidance, hint, instruction } from 'cli-for-agents/guidance'
 
 export const contexts = {
@@ -27,6 +27,44 @@ export const guidance = {
       if (path === 'paired') throw Error('Sink failed.')
     } })
   } })
+}
+
+// Row 5 cannot fit any page, and other rows vary in length and encoded size.
+const rows = Array.from({ length: 40 }, (_, id) => ({ id, text: '🌍'.repeat(id === 5 ? 2500 : id * 37 % 90) }))
+const audit = page => ({ findings: page, returned: page.omission.returned })
+const auditText = ({ findings }) => [...findings.items.map(row => row.elided
+  ? `hint: row ${row.sourceIndex} withheld (${row.bytes} bytes)` : `${row.id} ${row.text}`),
+  '', `Omission: ${JSON.stringify(findings.omission)}`].join('\n')
+function pages(family, path, wrapped) {
+  const run = async ({ ctx }) => {
+    const { from } = ctx.flags
+    const at = id => invocation(ctx.command, { flags: { from: id } })
+    const page = fitPage({ items: rows.slice(from, from + 30), total: { kind: 'unknown' }, more: from + 30 < rows.length,
+      reveal: returned => at(from + returned), detail: row => at(row.id), budget: bytes(8192),
+      ...(wrapped ? { respond: value => ({ data: audit(value), text: auditText(audit(value)) }) } : {}) })
+    return { ok: true, data: wrapped ? audit(page) : page }
+  }
+  return family.defineCommand({
+    path, requires: 'none', args: [], description: 'Example.', summary: 'Inspect.', effects: 'read', maxBytes: bytes(8192),
+    flags: { from: { description: 'First row.', value: { kind: 'integer', min: 0, max: 100 }, default: 0 } }
+  }, { examples: [{ why: 'Inspect.' }], handler: async () => ({ default: { run: wrapped ? runner({ run, text: auditText }) : run } }) })
+}
+
+// The check of a write that exports bytes is still an ordinary read.
+function stamp(family) {
+  return family.defineCommand({
+    path: 'stamp', requires: 'none', args: [], flags: {}, description: 'Example.', summary: 'Save.', effects: 'write', output: 'binary',
+    payload: { maxBytes: bytes(1024), validatePath: 'stamp-check', examples: [{ payload: {}, why: 'Empty.' }] }
+  }, {
+    examples: [{ file: 'data', why: 'Save.' }, { file: 'data', out: 'copy', why: 'Name the export.' }],
+    handler: async () => ({ default: mutation({
+      decode: { '~standard': { version: 1, vendor: 'peer', validate: value => ({ value }) } },
+      prepare: async () => ({ ok: true, text: 'Ready.', value: null }),
+      commit: async () => ({ effect: 'applied', recovery: recoveryFacts([{ kind: 'item', id: '1' }]),
+        result: { ok: true, binary: binaryArtifact({ basename: 'stamp.bin', mediaType: 'application/octet-stream',
+          summary: 1, bytes: new Uint8Array([1]) }) } })
+    }) })
+  })
 }
 
 export function commands(family, errors) {
@@ -73,6 +111,11 @@ export function commands(family, errors) {
     read('guided', guided),
     read('oversized', guided),
     read('pressure', pressure, { requires: 'fallible', output: 'artifact-eligible' }),
-    read('crowded', crowded, { maxBytes: bytes(8192), levels: { full } })
+    read('crowded', crowded, { maxBytes: bytes(8192), levels: { full } }),
+    read('labels', runner({ run: async () => ({ ok: true, data: null }),
+      text: () => 'a\n\n \u00a0Hint: b\n\noutcome: c\nhinted: d\u00a0\n \u3000' })),
+    pages(family, 'pages', false),
+    pages(family, 'audit', true),
+    stamp(family)
   ]
 }
